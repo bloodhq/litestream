@@ -1,0 +1,9 @@
+.DS_Store
+.blood/
+build/
+out/
+logs/
+*.db
+*.db-wal
+*.db-shm
+*-blitestream/
