@@ -51,6 +51,8 @@ pub struct Follower {
     pub copy_after: i64 = 0
     /// When the last file was written.
     pub written: u64 = 0
+    /// The shortest log that was checkpointed so far, or SQLite's default.
+    pub usual: u64 = 1_000
 }
 
 /// Records why the log cannot be followed further.
@@ -485,6 +487,25 @@ priv fn Follower.enter_zero(mut f: Follower, a: Attached, slot: u64) needs { std
     }
 }
 
+/// Looks closely for the moment when everything is copied and checkpointed, and moves to slot 0 then. A checkpoint
+/// holds slot 0 alone while it moves pages, so this tries for the slot without sleeping until the checkpoint ends.
+priv fn Follower.await_restart(mut f: Follower, a: Attached) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + CLOSE_LOOK
+    while std.sys.Clock.now() < until {
+        let .Some(x) = a.sample()? else { return f.lost("the index stopped being valid") }
+        if x.salt1 != f.copied.salt1 || x.salt2 != f.copied.salt2 { return .Fine }
+        if !f.read_to(x)? { return .Lost }
+        if f.settled(x) {
+            let .Slot(slot) = f.hold else { return .Fine }
+            f.enter_zero(a, slot)?
+            if f.hold == Hold.Zero { return .Fine }
+        } else if x.attempted <= x.backfilled {
+            std.sys.Clock.sleep(std.time.Duration { ns: if x.frames < f.usual { 200_000 } else { 50_000 } })
+        }
+    }
+    .Fine
+}
+
 /// Whether a checkpoint is waiting for this program. A forced `bsqlite` checkpoint keeps the write
 /// and checkpoint locks while it waits for slot 0, and then for slots 1 to 4 together. An automatic
 /// checkpoint or a writer starting the log over can hold the same two locks through a disk sync,
@@ -709,7 +730,6 @@ priv fn Follower.follow(mut f: Follower, a: Attached, o: Options, stop: std.sync
     f.written = std.sys.Clock.now()
     let checked = f.written
     let warned = false
-    let looked: u64 = 0
     let seen: u32 = f.copied.change
     loop {
         // Read before the log, so that a change committed before the stop is seen.
@@ -739,18 +759,17 @@ priv fn Follower.follow(mut f: Follower, a: Attached, o: Options, stop: std.sync
             }
         }
         // Once a log is long enough to be checkpointed, every commit checkpoints again until the log
-        // starts over. Look closely for a moment to allow that, as long as checkpoints get further.
-        if x.backfilled > 0 && x.backfilled != looked && f.hold != Hold.Zero {
-            let until = std.sys.Clock.now() + CLOSE_LOOK
-            while std.sys.Clock.now() < until && f.hold != Hold.Zero {
-                if f.step(a)? is .Lost { return true }
-                std.sys.Clock.sleep(std.time.Duration { ns: 100_000 })
-            }
-            looked = x.backfilled
+        // starts over. Be there when the first checkpoint ends, as long as the writer is busy.
+        if x.backfilled > 0 && f.hold != Hold.Zero && x.backfilled < f.usual { f.usual = x.backfilled }
+        if f.hold != Hold.Zero && x.change != seen && x.frames * 4 >= f.usual * 3 {
+            if f.await_restart(a)? is .Lost { return true }
+            seen = x.change
+            if f.hold == Hold.Zero { pause(1) }
             continue
         }
         // Each commit after a checkpoint pays for another one, so follow a busy log closely.
-        pause(if x.change != seen { 5 } else { 25 })
+        // Leave slot 0 before a new log is long enough to be checkpointed.
+        pause(if x.change == seen { 25 } else if f.hold == Hold.Zero { 1 } else { 5 })
         seen = x.change
     }
 }
