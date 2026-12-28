@@ -1,4 +1,4 @@
-# blood-litestream
+# litestream
 
 This [Blood](https://github.com/anomalyco/blood) package copies the changes in a live SQLite database to a folder or an S3
 bucket, and restores the database as it was at an earlier point. It is an independent implementation of what
