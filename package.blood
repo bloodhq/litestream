@@ -6,8 +6,8 @@ Package {
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
-        Dep { name: "ltx", source: .Git { url: "file:///Volumes/Code/repos/blood-ltx", rev: "2c6d7c53e581428aae4275f76cf36a245d0fc1b0" }, caps: [.Fs] }
-        Dep { name: "s3", source: .Git { url: "file:///Volumes/Code/repos/blood-s3", rev: "4b8a547522e3e80ce3b8f464479b2eb08af011aa" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "ltx", source: .Git { url: "https://github.com/benallfree/blood-ltx.git", rev: "9b24bdaa672e6872d3f136faa51d3c166c138ed7" }, caps: [.Fs] }
+        Dep { name: "s3", source: .Git { url: "https://github.com/benallfree/blood-s3.git", rev: "61955b1a14dc5c66da3d76997040fd81f2fc0a1e" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

@@ -31,10 +31,10 @@ Lock {
     }
     LockedDep {
       name: "ltx"
-      url: "file:///Volumes/Code/repos/blood-ltx"
+      url: "https://github.com/benallfree/blood-ltx.git"
       version: "0.1.0"
-      commit: "2c6d7c53e581428aae4275f76cf36a245d0fc1b0"
-      hash: "blake3:56fa60d78b0a68de6b065c5f50f0e2e831d3bdd53766667c05de604f393ca00c"
+      commit: "9b24bdaa672e6872d3f136faa51d3c166c138ed7"
+      hash: "blake3:b5afc641dcacc8088e449c1b0f5d30095f1e7a001194901aeca9446436701aba"
       deps: ["lz4"]
       caps: [.Fs]
     }
@@ -49,10 +49,10 @@ Lock {
     }
     LockedDep {
       name: "s3"
-      url: "file:///Volumes/Code/repos/blood-s3"
+      url: "https://github.com/benallfree/blood-s3.git"
       version: "0.1.0"
-      commit: "4b8a547522e3e80ce3b8f464479b2eb08af011aa"
-      hash: "blake3:a78451963dd8cc22e1864deb77bf8e88ac412dc4407d53eba229d6e7b5e09949"
+      commit: "61955b1a14dc5c66da3d76997040fd81f2fc0a1e"
+      hash: "blake3:e071e88bd35552b4aff2bd754c2ccdf93b23e934271650d13ca14cc92a36bc84"
       deps: ["http"]
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     }

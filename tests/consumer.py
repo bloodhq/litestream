@@ -19,10 +19,8 @@ def build(folder, url):
     shutil.copytree(f"{HERE}/consumer", folder)
     manifest = open(f"{folder}/package.blood").read().replace('"URL"', f'"{url}"').replace("COMMIT", commit)
     open(f"{folder}/package.blood", "w").write(manifest)
-    # `ltx` and `s3` are still used by a local address.
-    env = {**os.environ, "BLOOD_PKG_ALLOW_LOCAL": "1"}
     for args in (["pkg", "lock"], ["build", "-o", "consumer"]):
-        r = subprocess.run([BLOOD, *args], cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+        r = subprocess.run([BLOOD, *args], cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
         if r.returncode: raise SystemExit(f"blood {' '.join(args)} failed:\n{r.stdout}{r.stderr}")
     return f"{folder}/consumer"
 
