@@ -29,7 +29,7 @@ Then install it from the command line or by hand.
 ### Command line
 
 ```bash
-blood pkg add github:benallfree/blood-litestream@v0.2.0 --name litestream --caps Clock,Fs,Net,Process,Random,Scheduler,Stdio
+blood pkg add github:bloodhq/litestream@v0.2.0 --caps Clock,Fs,Net,Process,Random,Scheduler,Stdio
 ```
 
 This adds the package to `package.blood` and records the exact commit in `package.lock`.
@@ -43,7 +43,7 @@ deps: [
     Dep {
         name: "litestream"
         source: .Git {
-            url: "https://github.com/benallfree/blood-litestream.git"
+            url: "https://github.com/bloodhq/litestream.git"
             tag: "v0.2.0"
         }
         caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
