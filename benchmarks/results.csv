@@ -1,0 +1,27 @@
+test,measure,tool,value,baseline,baseline_value,rounds,ratio,lowest,highest
+"bsqlite, no pause",cpu_s,blitestream,0.3308,litestream,0.7956,7,0.354,0.101,0.606
+"bsqlite, no pause",peak_mb,blitestream,6.766,litestream,44.3,7,0.155,0.118,0.241
+"bsqlite, no pause",rate,blitestream,26.39,no copier,66.74,7,0.417,0.217,1.86
+"bsqlite, no pause",rate,litestream,28.19,no copier,66.74,7,0.312,0.0665,0.75
+"bsqlite, 4 ms pause",cpu_s,blitestream,0.1524,litestream,0.6208,7,0.187,0.133,0.304
+"bsqlite, 4 ms pause",peak_mb,blitestream,5.25,litestream,45.56,7,0.114,0.101,0.152
+"bsqlite, 4 ms pause",delay_ms,blitestream,651.2,litestream,1126,7,0.525,0.363,0.957
+"bsqlite, 4 ms pause",rate,blitestream,17.71,no copier,23.3,7,1.28,0.504,2.43
+"bsqlite, 4 ms pause",rate,litestream,14.56,no copier,23.3,7,0.56,0.375,0.906
+"C SQLite, no pause",cpu_s,blitestream,0.2982,litestream,0.6725,7,0.436,0.334,0.833
+"C SQLite, no pause",peak_mb,blitestream,13.47,litestream,47,7,0.287,0.265,0.307
+"C SQLite, no pause",rate,blitestream,1010,no copier,1750,7,0.642,0.199,0.728
+"C SQLite, no pause",rate,litestream,2920,no copier,1750,7,1.66,1.32,2.32
+"C SQLite, 4 ms pause",cpu_s,blitestream,0.08175,litestream,0.1603,7,0.522,0.388,0.612
+"C SQLite, 4 ms pause",peak_mb,blitestream,7.516,litestream,46.12,7,0.165,0.149,0.184
+"C SQLite, 4 ms pause",rate,blitestream,128.4,no copier,124.3,7,0.917,0.618,1.4
+"C SQLite, 4 ms pause",rate,litestream,142.2,no copier,124.3,7,1.01,0.81,1.36
+Idle database,cpu_s,blitestream,0.19,litestream,0.09,3,2.11,2.11,2.38
+Idle database,peak_mb,blitestream,3.438,litestream,42.56,3,0.0804,0.0802,0.0818
+First full copy,cpu_s,blitestream,0.37,litestream,1.511,5,0.235,0.226,0.27
+First full copy,peak_mb,blitestream,8.203,litestream,45.75,5,0.18,0.17,0.19
+First full copy,seconds,blitestream,1.13,litestream,3.862,5,0.272,0.252,0.479
+First full copy,disk_mb,blitestream,7.534e-05,litestream,181.3,5,,,
+Restore,cpu_s,blitestream,0.3696,litestream,2.15,5,0.172,0.162,0.185
+Restore,peak_mb,blitestream,6.25,litestream,67.62,5,0.0921,0.0898,0.102
+Restore,seconds,blitestream,0.9118,litestream,4.751,5,0.198,0.0693,0.811

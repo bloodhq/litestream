@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 278" width="760" height="278" role="img" aria-label="Peak memory of Blitestream compared with Litestream (less is better)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">
+<rect width="760" height="278" fill="#ffffff"/>
+<text x="12" y="24" font-size="15" font-weight="600" fill="#1f2328">Peak memory of Blitestream compared with Litestream (less is better)</text>
+<circle cx="18" cy="44" r="5.5" fill="#00a888"/>
+<text x="29" y="48.5" fill="#59636e">Less than Litestream</text>
+<path d="M194 37v14" stroke="#59636e" stroke-width="2" stroke-dasharray="4 3"/>
+<text x="206" y="48.5" fill="#59636e">Litestream</text>
+<text x="339.7" y="75" text-anchor="middle" font-size="12" fill="#59636e">0.1x</text>
+<text x="458.2" y="75" text-anchor="middle" font-size="12" fill="#59636e">0.25x</text>
+<text x="547.9" y="75" text-anchor="middle" font-size="12" fill="#59636e">0.5x</text>
+<text x="637.5" y="75" text-anchor="middle" font-size="12" fill="#59636e">1x</text>
+<g><title>Idle database: Blitestream 3.438 MB, Litestream 42.56 MB</title>
+<path d="M12 84H748" stroke="#d8dee4"/>
+<text x="12" y="101.5" font-weight="600" fill="#1f2328">Idle database</text>
+<path d="M637.5 97.0H311.4" stroke="#00a888" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="311.4" cy="97.0" r="7" fill="#00a888"/>
+<text x="748" y="101.5" text-anchor="end" fill="#59636e">0.08x</text></g>
+<g><title>Restore: Blitestream 6.25 MB, Litestream 67.62 MB</title>
+<path d="M12 110H748" stroke="#d8dee4"/>
+<text x="12" y="127.5" font-weight="600" fill="#1f2328">Restore</text>
+<path d="M637.5 123.0H329.0" stroke="#00a888" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="329.0" cy="123.0" r="7" fill="#00a888"/>
+<text x="748" y="127.5" text-anchor="end" fill="#59636e">0.09x</text></g>
+<g><title>bsqlite writer, 4 ms pause: Blitestream 5.25 MB, Litestream 45.56 MB</title>
+<path d="M12 136H748" stroke="#d8dee4"/>
+<text x="12" y="153.5" font-weight="600" fill="#1f2328">bsqlite writer, 4 ms pause</text>
+<path d="M637.5 149.0H356.6" stroke="#00a888" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="356.6" cy="149.0" r="7" fill="#00a888"/>
+<text x="748" y="153.5" text-anchor="end" fill="#59636e">0.11x</text></g>
+<g><title>bsqlite writer, no pause: Blitestream 6.766 MB, Litestream 44.3 MB</title>
+<path d="M12 162H748" stroke="#d8dee4"/>
+<text x="12" y="179.5" font-weight="600" fill="#1f2328">bsqlite writer, no pause</text>
+<path d="M637.5 175.0H396.4" stroke="#00a888" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="396.4" cy="175.0" r="7" fill="#00a888"/>
+<text x="748" y="179.5" text-anchor="end" fill="#59636e">0.15x</text></g>
+<g><title>C SQLite writer, 4 ms pause: Blitestream 7.516 MB, Litestream 46.12 MB</title>
+<path d="M12 188H748" stroke="#d8dee4"/>
+<text x="12" y="205.5" font-weight="600" fill="#1f2328">C SQLite writer, 4 ms pause</text>
+<path d="M637.5 201.0H404.5" stroke="#00a888" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="404.5" cy="201.0" r="7" fill="#00a888"/>
+<text x="748" y="205.5" text-anchor="end" fill="#59636e">0.17x</text></g>
+<g><title>First full copy: Blitestream 8.203 MB, Litestream 45.75 MB</title>
+<path d="M12 214H748" stroke="#d8dee4"/>
+<text x="12" y="231.5" font-weight="600" fill="#1f2328">First full copy</text>
+<path d="M637.5 227.0H415.7" stroke="#00a888" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="415.7" cy="227.0" r="7" fill="#00a888"/>
+<text x="748" y="231.5" text-anchor="end" fill="#59636e">0.18x</text></g>
+<g><title>C SQLite writer, no pause: Blitestream 13.47 MB, Litestream 47 MB</title>
+<path d="M12 240H748" stroke="#d8dee4"/>
+<text x="12" y="257.5" font-weight="600" fill="#1f2328">C SQLite writer, no pause</text>
+<path d="M637.5 253.0H476.1" stroke="#00a888" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="476.1" cy="253.0" r="7" fill="#00a888"/>
+<text x="748" y="257.5" text-anchor="end" fill="#59636e">0.29x</text></g>
+<path d="M637.5 84V266" stroke="#59636e" stroke-width="2" stroke-dasharray="5 4"/>
+</svg>
