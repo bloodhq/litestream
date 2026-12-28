@@ -38,28 +38,53 @@ pub fn ltx_path(dir: str, level: u64, min_txid: u64, max_txid: u64) -> str {
 /// Every LTX file under `dir`, in no particular order.
 pub fn list_files(dir: str) -> Vec<Stored> needs { std.sys.Fs } fails { std.sys.IoError } {
     let found: Vec<Stored> = []
-    for level in 0u64..=9 {
-        let folder = "$dir/ltx/$level"
-        let entries = std.sys.Fs.list(folder) catch {
-            std.sys.IoError { kind, .. } if kind is .NotFound => [],
-            _ => ?,
-        }
-        for e in entries {
-            let .Some((min_txid, max_txid)) = ltx.parse_name(e.name) else { continue }
-            found.push(Stored { level, min_txid, max_txid, path: "$folder/${e.name}" })
-        }
+    for level in 0u64..=9 { for f in move list_level(dir, level)? { found.push(f) } }
+    found
+}
+
+/// The files of one level under `dir`, in no particular order.
+fn list_level(dir: str, level: u64) -> Vec<Stored> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<Stored> = []
+    let folder = "$dir/ltx/$level"
+    let entries = std.sys.Fs.list(folder) catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound => [],
+        _ => ?,
+    }
+    for e in entries {
+        let .Some((min_txid, max_txid)) = ltx.parse_name(e.name) else { continue }
+        found.push(Stored { level, min_txid, max_txid, path: "$folder/${e.name}" })
     }
     found
 }
 
+/// The file the copier wrote last. Several files can end at the same transaction: the one of level 0 is the original, and
+/// the others were made later.
+fn newest_file(files: [Stored]) -> Option<Stored> {
+    let best: Option<u64> = .None
+    for i in 0..files.len() {
+        let better = match best {
+            .Some(b) => files[i].max_txid > files[b].max_txid || (files[i].max_txid == files[b].max_txid && files[i].level < files[b].level),
+            .None => true,
+        }
+        if better { best = .Some(i) }
+    }
+    let .Some(b) = best else { return .None }
+    .Some(files[b].clone())
+}
+
 /// Removes files a killed copier was still writing.
 pub fn remove_unfinished(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    for level in [0u64, SNAPSHOT_LEVEL] {
-        let folder = "$dir/ltx/$level"
-        for e in std.sys.Fs.list(folder)? {
-            if e.name.ends_with(".ltx.tmp") { std.sys.Fs.remove_os(std.path.OsPath.from_str("$folder/${e.name}"))? }
-        }
+    for level in 0u64..=9 { remove_drafts(dir, level)? }
+}
+
+/// [[remove_unfinished]] for one level.
+fn remove_drafts(dir: str, level: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = "$dir/ltx/$level"
+    let entries = std.sys.Fs.list(folder) catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound => [],
+        _ => ?,
     }
+    for e in entries { if e.name.ends_with(".ltx.tmp") { remove_file("$folder/${e.name}")? } }
 }
 
 /// A place in the database's history: a transaction id in the destination and the WAL frame it
@@ -103,15 +128,8 @@ pub fn Position.parse(line: str) -> Option<Position> {
 
 /// The position recorded for the newest file in `dir`, if the two agree.
 pub fn load_position(state: str, dir: str) -> (u64, Option<Position>) needs { std.sys.Fs } fails { std.sys.IoError, ltx.Failed } {
-    let newest: Option<Stored> = .None
-    let txid: u64 = 0
-    for f in move list_files(dir)? {
-        if f.max_txid > txid {
-            txid = f.max_txid
-            newest = .Some(f)
-        }
-    }
-    let .Some(file) = newest else { return (0, .None) }
+    let .Some(file) = newest_file(list_files(dir)?) else { return (0, .None) }
+    let txid = file.max_txid
     let text = std.sys.Fs.read_text("$state/position") catch {
         std.sys.IoError { kind, .. } if kind is .NotFound => return (txid, .None),
         std.Malformed { .. } => return (txid, .None),
@@ -132,9 +150,35 @@ pub fn publish(fd: std.os.Fd, tmp: str, path: str, state: str, next: Position, p
     std.sys.Fs.set_times_fd(fd, time, time)?
     std.sys.Fs.sync(fd, .Stable)?
     std.sys.Fs.write_atomic("$state/position", "${next.line()}${previous.line()}")?
+    put_in_place(tmp, path)?
+}
+
+/// Finishes a file that repeats what others hold, already synced. The position stays as it is.
+fn publish_extra(tmp: str, path: str, time_ms: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let time = std.sys.FileTime.At { value: std.time.Timestamp { ns: time_ms * 1_000_000 } }
+    std.sys.Fs.set_times(tmp, time, time)?
+    put_in_place(tmp, path)?
+}
+
+priv fn put_in_place(tmp: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.rename_os(std.path.OsPath.from_str(tmp), std.path.OsPath.from_str(path))?
     let folder = std.path.parent(path) ?? "."
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder))?
+}
+
+/// Removes a file that may be gone already.
+fn remove_file(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done = try std.sys.Fs.remove_os(std.path.OsPath.from_str(path))
+    if done is .Err(e) { if !(e.kind is .NotFound) { fail e } }
+}
+
+test "the original of several files that end together is the newest" {
+    let files: Vec<Stored> = []
+    for (level, min_txid) in [(9u64, 1u64), (1, 4), (0, 7), (2, 2)] { files.push(Stored { level, min_txid, max_txid: 7, path: "" }) }
+    files.push(Stored { level: 0, min_txid: 6, max_txid: 6, path: "" })
+    let .Some(f) = newest_file(files) else { fail ltx.Failed { message: "none" } }
+    assert f.level == 0 && f.max_txid == 7
+    assert newest_file([]).is_none()
 }
 
 test "positions survive a round trip" {

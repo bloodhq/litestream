@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Runs the other tests with copies in a bucket, on a MinIO server started for it on 127.0.0.1 with made-up keys.
 
-s3.py check [scenario ...]       check.py, copying to the bucket
+s3.py check [--merge] [scenario ...]  check.py, copying to the bucket
+s3.py history [case ...]         history.py, copying to the bucket
 s3.py litestream [case ...]      litestream.py: each tool restores what the other copied to the bucket
 s3.py faults [cuts|outage|once]  dropped connections; a stopped server; one-shot copies and refusals
 
@@ -30,7 +31,14 @@ class Server:
         self.start()
         mc = ["mc", "--config-dir", f"{self.folder}/mc", "--quiet"]
         for args in (["alias", "set", "t", self.url, key, secret], ["mb", f"t/{BUCKET}"]):
-            subprocess.run([*mc, *args], check=True, capture_output=True, timeout=30)
+            # MinIO says it is ready a little before it takes logins.
+            for left in range(20, -1, -1):
+                r = subprocess.run([*mc, *args], capture_output=True, text=True, timeout=30)
+                if r.returncode == 0:
+                    break
+                if not left:
+                    raise SystemExit(f"mc {args[0]}: {r.stderr.strip()}")
+                time.sleep(0.5)
         for name in [n for n in os.environ if n.startswith(("AWS_", "LITESTREAM_"))]:
             del os.environ[name]
         os.environ.update(AWS_ACCESS_KEY_ID=key, AWS_SECRET_ACCESS_KEY=secret, AWS_ENDPOINT_URL_S3=self.url, AWS_REGION="us-east-1",
@@ -111,7 +119,7 @@ def faults(server, part):
             bad.append(name)
 
     def copy(folder):
-        running.append(check.start(folder))
+        running.append(check.start(folder, ["--merge-every", "1s"]))
         return running[-1]
 
     def tool(*args, **env):
@@ -124,8 +132,9 @@ def faults(server, part):
         return folder
 
     def queue(folder):
+        """Changes and first full copies on disk: those not uploaded, and those not merged yet."""
         root = f"{folder}/.a.db-blitestream"
-        return sorted(f for d, _, fs in os.walk(root) for f in fs if f.endswith(".ltx"))
+        return sorted(f for d, _, fs in os.walk(root) for f in fs if f.endswith(".ltx") and "/made/" not in d)
 
     def add(db, first, last):
         for i in range(first, last + 1):
@@ -162,7 +171,9 @@ def faults(server, part):
         copier.terminate()
         copier.wait()
         expect(f"connections were cut {proxy.cut} times", min(proxy.cut) > 0)
-        tops = sorted({1, *random.sample(range(1, check.newest(folder) + 1), 8), check.newest(folder)})
+        expect("files are merged through a bad network", len(check.files(folder, 1)) > 2, check.files(folder, 1))
+        left = check.points_left(folder)
+        tops = sorted({left[0], *random.sample(left, 8), left[-1]})
         seen = [check.check_point(check.restore(folder, f"at-{t}.db", "--txid", f"{t:x}")) for t in tops]
         expect("earlier points restore through a bad network", seen == sorted(seen), seen)
         os.environ["AWS_ENDPOINT_URL_S3"] = server.url
@@ -185,8 +196,11 @@ def faults(server, part):
         w.wait()
         expect("the writer is not disturbed by an outage", w.returncode == 0, w.stdout.read())
         expect("the copy catches up after an outage", caught_up(folder, 3000), folder)
-        time.sleep(1)
-        expect("the queue keeps one file", len(queue(folder)) == 1, queue(folder))
+        for _ in range(40):
+            if len(queue(folder)) == 1:
+                break
+            time.sleep(0.5)
+        expect("the queue keeps one file once the rest is uploaded and merged", len(queue(folder)) == 1, queue(folder))
         copier.terminate()
         copier.wait()
 

@@ -66,9 +66,11 @@ fn Remote.parse_key(r: Remote, key: str, size: u64) -> Option<Stored> {
     .Some(Stored { level: (digit - '0').to_u64(), min_txid, max_txid, path: key.clone(), size })
 }
 
-fn Remote.list(r: Remote) -> Vec<Stored> needs { std.sys.Clock, http.Client } fails { s3.Failed } {
+/// Every file, or those of one level.
+fn Remote.list(r: Remote, level: Option<u64> = .None) -> Vec<Stored> needs { std.sys.Clock, http.Client } fails { s3.Failed } {
     let out: Vec<Stored> = []
-    for x in s3.list(r.bucket, "${r.path}/000")? {
+    let folder = if level is .Some(n) { "000$n/" } else { "000" }
+    for x in s3.list(r.bucket, "${r.path}/$folder")? {
         if r.parse_key(x.key, x.size) is .Some(f) { out.push(Stored { level: f.level, min_txid: f.min_txid, max_txid: f.max_txid, path: f.path.clone(), size: f.size, uploaded: x.modified }) }
     }
     out
@@ -78,15 +80,15 @@ fn Remote.list(r: Remote) -> Vec<Stored> needs { std.sys.Clock, http.Client } fa
 fn may_pass(e: s3.Failed) -> bool { e.status == 0 || e.status == 408 || e.status == 429 || e.status >= 500 }
 
 /// Waits before another try, or fails when trying again can't help or the fifth try failed.
-priv fn wait_after(e: s3.Failed, tries: u64, what: str) needs { std.sys.Clock } fails { ltx.Failed } {
+fn wait_after(e: s3.Failed, tries: u64, what: str) needs { std.sys.Clock } fails { ltx.Failed } {
     if !may_pass(e) || tries >= 4 { fail ltx.Failed { message: "$what: ${e.message}" } }
     pause(500 << tries.to_i64())
 }
 
-priv fn Remote.list_patiently(r: Remote) -> Vec<Stored> needs { std.sys.Clock, http.Client } fails { ltx.Failed } {
+fn Remote.list_patiently(r: Remote, level: Option<u64> = .None) -> Vec<Stored> needs { std.sys.Clock, http.Client } fails { ltx.Failed } {
     let tries: u64 = 0
     loop {
-        match try r.list() {
+        match try r.list(level) {
             .Ok(files) => return files.clone(),
             .Err(e) => wait_after(e, tries, r.show())?,
         }
@@ -147,16 +149,12 @@ fn Remote.queue_name(r: Remote) -> str {
     "s3-${std.enc.hex_str(sum[0..8])}"
 }
 
-/// The newest file in the bucket. Waits for the service to answer, unless `once`, or `stop` is set.
-fn Remote.newest_there(r: Remote, once: bool, stop: std.sync.Atomic<bool>) -> Option<Stored> needs { std.sys.Clock, Log, http.Client } fails { ltx.Failed } {
+/// The files in the bucket. Waits for the service to answer, unless `once`, or `stop` is set.
+fn Remote.files_there(r: Remote, once: bool, stop: std.sync.Atomic<bool>) -> Vec<Stored> needs { std.sys.Clock, Log, http.Client } fails { ltx.Failed } {
     let waiting = false
     loop {
         match try r.list() {
-            .Ok(files) => {
-                let newest: Option<Stored> = .None
-                for f in files { if f.max_txid > newest_sent(newest) { newest = .Some(f.clone()) } }
-                return newest
-            }
+            .Ok(files) => return files.clone(),
             .Err(e) => {
                 if once || stop.load(.Acquire) || !may_pass(e) { fail ltx.Failed { message: "${r.show()}: ${e.message}" } }
                 if !waiting { say("waiting for ${r.show()}: ${e.message}") }
@@ -171,6 +169,10 @@ fn Remote.newest_there(r: Remote, once: bool, stop: std.sync.Atomic<bool>) -> Op
 }
 
 fn newest_sent(newest: Option<Stored>) -> u64 { if newest is .Some(f) { f.max_txid } else { 0 } }
+
+/// Where a queue keeps files that repeat what others hold: merged files, which are merged again, and full copies made on
+/// schedule, which wait here to be uploaded.
+fn made_folder(queue: str) -> str { "$queue/made" }
 
 /// Makes the queue and the bucket agree, and returns the highest transaction id either has. The queue always keeps the
 /// last file that was uploaded. When that is not the newest file in the bucket, the queue cannot continue what is there:
@@ -199,18 +201,19 @@ fn settle(queue: str, r: Remote, there: Option<Stored>) -> u64 needs { std.sys.F
     for f in here { highest = std.num.max(highest, f.max_txid) }
     if !fits {
         say("${r.show()} is not what this copier left there; starting with a full copy")
-        for f in here { std.sys.Fs.remove_os(std.path.OsPath.from_str(f.path))? }
+        for f in here { remove_file(f.path)? }
+        for f in list_files(made_folder(queue))? { remove_file(f.path)? }
     }
     highest
 }
 
 /// Uploads files from the queue in order, until `ended` is set and nothing is left, or the task is cancelled. With `once`, and after `ended`, it
 /// gives up after five failures in a row. Returns how many files are left.
-fn upload_queue(queue: str, r: Remote, sent: u64, ended: std.sync.Atomic<bool>, once: bool) -> u64 needs { std.sys.Fs, std.sys.Clock, Log, http.Client, std.tasks.Tasks } {
-    scope { upload_until(queue, r, sent, ended, std.tasks.scope_token(), once) }
+fn upload_queue(queue: str, r: Remote, sent: u64, ended: std.sync.Atomic<bool>, o: Options) -> u64 needs { std.sys.Fs, std.sys.Clock, Log, http.Client, std.tasks.Tasks } {
+    scope { upload_until(queue, r, sent, ended, std.tasks.scope_token(), o) }
 }
 
-priv fn upload_until(queue: str, r: Remote, sent: u64, ended: std.sync.Atomic<bool>, stop: std.tasks.CancelToken, once: bool) -> u64 needs { std.sys.Fs, std.sys.Clock, Log, http.Client, std.tasks.Tasks } {
+priv fn upload_until(queue: str, r: Remote, sent: u64, ended: std.sync.Atomic<bool>, stop: std.tasks.CancelToken, o: Options) -> u64 needs { std.sys.Fs, std.sys.Clock, Log, http.Client, std.tasks.Tasks } {
     let last = sent
     let wait: i64 = 0
     let said = ""
@@ -244,8 +247,8 @@ priv fn upload_until(queue: str, r: Remote, sent: u64, ended: std.sync.Atomic<bo
             if f.max_txid <= last { continue }
             let trouble = r.upload(f)
             if trouble == "" {
-                // The newest uploaded file stays; the next start compares it with the bucket.
-                for old in files { if old.max_txid < f.max_txid { let _ = try std.sys.Fs.remove_os(std.path.OsPath.from_str(old.path)) } }
+                // The newest uploaded file stays; the next start compares it with the bucket. Changes stay until they are merged.
+                for old in files { if old.max_txid < f.max_txid && (old.level != 0 || o.merge_ms == 0) { let _ = try std.sys.Fs.remove_os(std.path.OsPath.from_str(old.path)) } }
                 last = f.max_txid
                 if said != "" { say("uploading again") }
                 wait = 0
@@ -254,7 +257,7 @@ priv fn upload_until(queue: str, r: Remote, sent: u64, ended: std.sync.Atomic<bo
                 continue
             }
             failures += 1
-            if (once || ending) && failures >= 5 { return waiting }
+            if (o.once || ending) && failures >= 5 { return waiting }
             if trouble != said { say("$waiting files wait to be uploaded: $trouble") }
             said = trouble
             wait = if wait == 0 { 500 } else { std.num.min(wait * 2, MAX_WAIT) }

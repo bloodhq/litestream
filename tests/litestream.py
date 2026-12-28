@@ -3,7 +3,7 @@
 
 litestream.py [case ...]    default: all. Needs litestream 0.5 on the PATH and what check.py needs.
 
-ours-*    Blitestream copies a live database; Litestream restores it.
+ours-*    Blitestream copies a live database; Litestream restores it. With "merge" it also merges and deletes every few seconds.
 theirs-*  Litestream copies a live database, merging files and taking full copies often; Blitestream restores it.
 
 Both tools restore the same points of every copy: the latest, chosen transactions and chosen times. Each restored
@@ -21,6 +21,9 @@ CASES = {
     "ours-bsqlite-page-512": ("bwriter", 1200, 2000, 0, 0, "PASSIVE", 3),
     "ours-c":              ("cwriter", 3000, 2000, 0, 0, "PASSIVE", 5),
     "ours-c-page-65536":   ("cwriter", 1200, 2000, 0, 0, "PASSIVE", 3),
+    "ours-merge":          ("bwriter", 4000, 3000, 0, 0, "PASSIVE", 0),
+    "ours-merge-kill":     ("bwriter", 4000, 3000, 2000, 60, "TRUNCATE", 6),
+    "ours-merge-c-page-65536": ("cwriter", 3000, 3000, 0, 0, "PASSIVE", 3),
     "theirs-bsqlite":      ("bwriter", 3000, 3000, 5000, 0, "PASSIVE", 0),
     "theirs-bsqlite-kill": ("bwriter", 3000, 3000, 5000, 0, "PASSIVE", 5),
     "theirs-c":            ("cwriter", 3000, 3000, 5000, 0, "PASSIVE", 0),
@@ -30,7 +33,7 @@ CASES = {
 
 def start(name, folder):
     if name.startswith("ours"):
-        return check.start(folder)
+        return check.start(folder, ["--merge-every", "1s", "--full-copy-every", "3s", "--keep", "8s"] if "merge" in name else [])
     log = open(f"{folder}/copier.log", "a")
     return subprocess.Popen(["litestream", "replicate", "-config", f"{folder}/litestream.yml"],
                             stdin=subprocess.DEVNULL, stdout=log, stderr=log)
@@ -102,8 +105,10 @@ dbs:
                 p.wait()
 
     levels = {l: check.files(folder, l) for l in range(10)}
-    ends = sorted({int(f[17:33], 16) for fs in levels.values() for f in fs})
+    first = min(levels[9])  # nothing before the oldest full copy can be restored
+    ends = check.points_left(folder)
     times = sorted(os.stat(f"{check.level_folder(folder, l)}/{f}").st_mtime for l, fs in levels.items() for f in fs)
+    times = [t for t in times if t >= os.stat(f"{check.level_folder(folder, 9)}/{first}").st_mtime]
     points = [()]
     points += [("-txid", f"{t:016x}") for t in sorted({ends[0], ends[-1], *rng.sample(ends, min(6, len(ends)))})]
     # Litestream refuses a time after the newest file.

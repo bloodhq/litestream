@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Runs Blitestream against live writers and checks what it restores.
 
-check.py [scenario ...]    default: all, side by side. Needs out/blitestream, out/bwriter, out/cwriter.
+check.py [--merge] [scenario ...]    default: all, side by side. Needs out/blitestream, out/bwriter, out/cwriter.
+With --merge the copier merges, makes full copies and deletes every few seconds.
 Databases go under $BLITESTREAM_TEST_DIR, or out/ when it is not set.
 
 Each scenario checks: the restored latest copy has the same contents as the source, PRAGMA integrity_check says ok
@@ -16,6 +17,8 @@ WORK = os.environ.get("BLITESTREAM_TEST_DIR", OUT)
 TOOL = os.path.join(OUT, "blitestream")
 SQLITE = "/usr/bin/sqlite3"
 BUCKET = os.environ.get("BLITESTREAM_S3_DATA")  # set by s3.py: MinIO's folder for the bucket; copies go there then
+
+MERGE = ["--merge-every", "1s", "--full-copy-every", "2s", "--keep", "3s"]
 
 # name: writer, commits, pause between commits (us), busy timeout (ms), forced checkpoint every n, its mode, kills
 SCENARIOS = {
@@ -41,8 +44,8 @@ SCENARIOS = {
 }
 
 
-def sql(path, text):
-    r = subprocess.run([SQLITE, path, text], capture_output=True, text=True, timeout=60)
+def sql(path, text, timeout=60):
+    r = subprocess.run([SQLITE, path, text], capture_output=True, text=True, timeout=timeout)
     if r.returncode:
         raise AssertionError(f"sqlite3 {path}: {r.stderr.strip()}")
     return r.stdout.strip()
@@ -76,6 +79,12 @@ def newest(folder):
     return max([int(f[17:33], 16) for level in (0, 9) for f in files(folder, level)], default=0)
 
 
+def points_left(folder):
+    """Transactions that a file ends at, from the oldest full copy on. Others cannot be restored once files are merged."""
+    ends = {l: [int(f[17:33], 16) for f in files(folder, l)] for l in range(10)}
+    return sorted({e for l in ends for e in ends[l] if e >= min(ends[9])})
+
+
 def restore(folder, name, *args):
     out = f"{folder}/{name}"
     r = subprocess.run([TOOL, "restore", place(folder), "-o", out, *args], capture_output=True, text=True, timeout=60)
@@ -94,7 +103,7 @@ def check_point(path):
     return n
 
 
-def run(name):
+def run(name, args=()):
     writer, commits, pause, busy, every, mode, kills = SCENARIOS[name]
     seed = random.randrange(1 << 32)
     rng = random.Random(seed)
@@ -103,7 +112,7 @@ def run(name):
     with open(os.path.join(ROOT, "tests", "schema.sql")) as f:
         size = f"PRAGMA page_size={name.rsplit('-', 1)[1]};" if "-page-" in name else ""
         subprocess.run([SQLITE, db], input=size + f.read(), text=True, check=True, stdout=subprocess.DEVNULL)
-    copier = start(folder)
+    copier = start(folder, args)
     w = None
     try:
         time.sleep(0.3)
@@ -120,7 +129,7 @@ def run(name):
                 if kills and i % 2:
                     copier.kill()
                     copier.wait()
-                    copier = start(folder)
+                    copier = start(folder, args)
                 w = write()
         done = 0
         while w.poll() is None:
@@ -131,7 +140,7 @@ def run(name):
                 copier.send_signal(signal.SIGKILL)
                 copier.wait()
                 time.sleep(rng.choice([0, 0, 0.05, 0.4]))
-                copier = start(folder)
+                copier = start(folder, args)
                 done += 1
             else:
                 time.sleep(0.05)
@@ -157,16 +166,20 @@ def run(name):
     assert dump(latest) == dump(db), "contents differ from the source"
     top = newest(folder)
     points = sorted({1, top, *(rng.randint(1, top) for _ in range(12))})
+    if args:
+        left = points_left(folder)
+        points = sorted({left[0], left[-1], *rng.sample(left, min(12, len(left)))})
     seen = [check_point(restore(folder, f"at-{t}.db", "--txid", f"{t:x}")) for t in points]
     assert seen == sorted(seen), f"restored points go backwards: {seen}"
-    return f"{report} | files={top} full={len(files(folder, 9))} log={log_size >> 10}K kills={done} seed={seed} points={len(points)}"
+    return f"{report} | last={top} files={sum(len(files(folder, l)) for l in range(10))} full={len(files(folder, 9))} log={log_size >> 10}K kills={done} seed={seed} points={len(points)}"
 
 
 def main():
-    names = sys.argv[1:] or list(SCENARIOS)
+    args = MERGE if "--merge" in sys.argv else []
+    names = [n for n in sys.argv[1:] if n != "--merge"] or list(SCENARIOS)
     failed = 0
     with ThreadPoolExecutor(max_workers=5) as pool:
-        jobs = [(n, pool.submit(run, n)) for n in names]
+        jobs = [(n, pool.submit(run, n, args)) for n in names]
         for n, job in jobs:
             try:
                 print(f"ok   {n}: {job.result()}", flush=True)

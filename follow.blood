@@ -37,6 +37,20 @@ pub struct Follower {
     pub changes: Changes
     /// Why the last attachment ended.
     pub why: str = ""
+    /// Where full copies on schedule go: `dir`, or for a bucket a folder that is uploaded apart from the queue.
+    pub copies: str
+    /// When the newest full copy was made, and the transaction it ends at.
+    pub full_ms: i64 = 0
+    pub full_txid: u64 = 0
+    /// A full copy on schedule is being written, so slot 0 is kept.
+    pub copying: bool = false
+    /// The log was lost during that copy.
+    pub gone: bool = false
+    /// How often that was given up in a row, and when to try again.
+    pub given_up: u64 = 0
+    pub copy_after: i64 = 0
+    /// When the last file was written.
+    pub written: u64 = 0
 }
 
 /// Records why the log cannot be followed further.
@@ -173,13 +187,26 @@ pub fn Follower.full_copy(mut f: Follower, a: Attached) -> bool needs { std.sys.
         f.copied.pages = x.pages
         f.copied.log_id = std.sys.Fs.stat("${f.db}-wal")?.inode
     }
-    let pages = f.copied.pages
     let txid = f.newest + 1
-    let h = ltx.Header { page_size, commit: pages, min_txid: 1, max_txid: txid, time_ms: f.next_time() }
+    let h = ltx.Header { page_size, commit: f.copied.pages, min_txid: 1, max_txid: txid, time_ms: f.full_time() }
     let path = ltx_path(f.dir, SNAPSHOT_LEVEL, 1, txid)
     let tmp = "$path.tmp"
     let fd = std.sys.Fs.open(tmp, .ReadWriteCreateTrunc)?
     defer std.sys.Fs.close_quiet(move fd)
+    let logged = std.mem.replace(mut f.changes, Changes.new())
+    let .Some(sum) = f.write_database(a, fd, h, logged, .None)? else { return false }
+    f.finish(fd, tmp, path, txid, sum, h.time_ms)?
+    f.full_ms = h.time_ms
+    f.full_txid = txid
+    say("wrote a full copy of ${h.commit} pages as transaction ${ltx.hex(txid)}")
+    true
+}
+
+/// Writes every page: those in `logged` from there, the others from the main file. With `along` it follows the log
+/// meanwhile, and returns nothing when the copy was given up.
+priv fn Follower.write_database(mut f: Follower, a: Attached, fd: std.os.Fd, h: ltx.Header, logged: Changes, along: Option<Options>) -> Option<u64> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
+    let page_size = h.page_size
+    let pages = h.commit
     let e = ltx.Encoder.new(h)
     let zero: Vec<u8> = Vec.filled(page_size, 0u8)
     let batch = 1_048_576 / page_size
@@ -192,8 +219,8 @@ pub fn Follower.full_copy(mut f: Follower, a: Attached) -> bool needs { std.sys.
         for i in 0..n {
             let pgno = done + i + 1
             if pgno == ltx.lock_page(page_size) { continue }
-            if f.changes.slots.lookup(pgno.to_u32()) is .Some(at) {
-                e.page(fd, pgno, f.changes.data.view_range(at, at + page_size))?
+            if logged.slots.lookup(pgno.to_u32()) is .Some(at) {
+                e.page(fd, pgno, logged.data.view_range(at, at + page_size))?
             } else if (i + 1) * page_size <= buf.len() {
                 e.page(fd, pgno, buf.view_range(i * page_size, (i + 1) * page_size))?
             } else {
@@ -201,10 +228,121 @@ pub fn Follower.full_copy(mut f: Follower, a: Attached) -> bool needs { std.sys.
             }
         }
         done += n
+        if along is .Some(o) {
+            if !f.step_along(a)? { return .None }
+            f.publish_due(o)?
+        }
     }
-    let sum = e.finish(fd)?
-    f.finish(fd, tmp, path, txid, sum, h.time_ms)?
-    say("wrote a full copy of $pages pages as transaction ${ltx.hex(txid)}")
+    .Some(e.finish(fd)?)
+}
+
+/// One look at the log during a copy. False when the copy cannot go on.
+priv fn Follower.step_along(mut f: Follower, a: Attached) -> bool needs { std.sys.Fs, std.sys.Clock } fails { ltx.Failed } {
+    // Attaching again tells whether a failure lasts.
+    let seen = f.step(a) catch {
+        std.sys.IoError { kind, path } => f.lost("$path: ${kind.message()}"),
+        _ => ?,
+    }
+    if seen is .Lost { f.gone = true }
+    f.copying && !f.gone
+}
+
+/// Whether it is time for another full copy, and something was written since the last one.
+priv fn Follower.copy_due(f: Follower, o: Options) -> bool needs { std.sys.Clock } {
+    if o.merge_ms == 0 || f.newest <= f.full_txid { return false }
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    now >= f.copy_after && now - f.full_ms >= o.full_copy_ms.to_i64()
+}
+
+/// Writes a full copy that ends at the newest transaction, and follows the log meanwhile. No checkpoint can move a page
+/// until it is done. When a forced checkpoint waits for that, the copy is given up and tried again later, but after five
+/// times in a row the checkpoint has to wait or fail.
+priv fn Follower.copy_on_schedule(mut f: Follower, a: Attached, o: Options) -> Outcome needs { std.sys.Fs, std.sys.Clock, Log } fails { std.sys.IoError, ltx.Failed } {
+    if !f.keep_zero(a)? { return .Fine }
+    f.copying = true
+    f.gone = false
+    let wait = std.num.clamp(o.full_copy_ms.to_i64() / 100, 200, 60_000)
+    let done = f.copy_at_newest(a, o) catch {
+        // Such as a full disk. The log is still followed, and changes that could not be written are still in memory.
+        std.sys.IoError { kind, path } => {
+            f.remove_draft()
+            say("a full copy failed and is tried again later: $path: ${kind.message()}")
+            wait *= 10
+            false
+        }
+        _ => ?,
+    }
+    let given_up = !f.copying
+    f.copying = false
+    if done {
+        f.given_up = 0
+        return .Fine
+    }
+    if given_up {
+        f.given_up += 1
+        if f.given_up == 5 { say("gave up a full copy five times because a checkpoint was waiting; the next one makes it wait") }
+    }
+    f.copy_after = std.sys.Clock.wall().ns / 1_000_000 + wait
+    if f.gone { .Lost } else { .Fine }
+}
+
+/// Removes an unfinished full copy. On a full disk that can fail at first.
+priv fn Follower.remove_draft(f: Follower) needs { std.sys.Fs, std.sys.Clock, Log } {
+    for _ in 0u64..50 {
+        if (try remove_drafts(f.copies, SNAPSHOT_LEVEL)) is .Ok(_) { return }
+        pause(20)
+    }
+    say("an unfinished full copy in ${f.copies} could not be removed")
+}
+
+/// Moves to slot 0 whatever the state of the log, after copying what is in it.
+priv fn Follower.keep_zero(mut f: Follower, a: Attached) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let .Slot(slot) = f.hold else { return f.hold == Hold.Zero }
+    if !share(a.shm, LOCK_READ)? { return false }
+    // From here nothing more is checkpointed, so frames read now or written later cannot be overwritten.
+    let still = match a.sample()? {
+        .Some(x) => x.salt1 == f.copied.salt1 && x.salt2 == f.copied.salt2 && f.read_to(x)?,
+        .None => false,
+    }
+    if !still {
+        unlock(a.shm, LOCK_READ)?
+        return false
+    }
+    unlock(a.shm, LOCK_READ + slot)?
+    f.hold = .Zero
+    true
+}
+
+priv fn Follower.copy_at_newest(mut f: Follower, a: Attached, o: Options) -> bool needs { std.sys.Fs, std.sys.Clock, Log } fails { std.sys.IoError, ltx.Failed } {
+    if !f.step_along(a)? { return false }
+    f.publish_changes()?
+    let p = f.copied
+    let txid = f.newest
+    let .Some(x) = a.sample()? else { return false }
+    if x.salt1 != p.salt1 || x.salt2 != p.salt2 || x.backfilled > p.frame { return false }
+    let logged = Changes.new()
+    if p.frame > x.backfilled {
+        let log = std.sys.Fs.open("${f.db}-wal", .Read)?
+        defer std.sys.Fs.close_quiet(move log)
+        let .Some(head) = read_wal_header(log)? else { return false }
+        if head.salt1 != p.salt1 || head.salt2 != p.salt2 { return false }
+        let .Some(start) = sum_at(log, head, x.backfilled)? else { return false }
+        if logged.read(log, head, x.backfilled, p.frame, start)? != .Some(p.sum) { return false }
+    }
+    let h = ltx.Header { page_size: f.page_size, commit: p.pages, min_txid: 1, max_txid: txid, time_ms: f.full_time() }
+    let path = ltx_path(f.copies, SNAPSHOT_LEVEL, 1, txid)
+    let tmp = "$path.tmp"
+    let fd = std.sys.Fs.open(tmp, .ReadWriteCreateTrunc)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if f.write_database(a, fd, h, logged, .Some(o))? is .None {
+        f.remove_draft()
+        return false
+    }
+    std.sys.Fs.sync(fd, .Stable)?
+    publish_extra(tmp, path, h.time_ms)?
+    f.full_ms = h.time_ms
+    f.full_txid = txid
+    say("wrote a full copy of ${h.commit} pages up to transaction ${ltx.hex(txid)}")
     true
 }
 
@@ -221,6 +359,9 @@ priv fn main_page_size(main: std.os.Fd) -> u64 needs { std.sys.Fs } fails { std.
 priv fn Follower.next_time(f: Follower) -> i64 needs { std.sys.Clock } {
     std.num.max(std.sys.Clock.wall().ns / 1_000_000, f.published.time_ms)
 }
+
+/// The time for a full copy. Times must not go down within a level.
+priv fn Follower.full_time(f: Follower) -> i64 needs { std.sys.Clock } { std.num.max(f.next_time(), f.full_ms) }
 
 priv fn Follower.finish(mut f: Follower, fd: std.os.Fd, tmp: str, path: str, txid: u64, sum: u64, time_ms: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
     f.copied.txid = txid
@@ -276,6 +417,13 @@ pub fn Follower.publish_changes(mut f: Follower) needs { std.sys.Fs, std.sys.Clo
     f.finish(fd, tmp, path, txid, sum, h.time_ms)?
 }
 
+/// Writes the changes waiting in memory if the last file is old enough.
+priv fn Follower.publish_due(mut f: Follower, o: Options) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
+    if f.changes.slots.len() == 0 || std.sys.Clock.now() - f.written < o.interval_ms * 1_000_000 { return }
+    f.publish_changes()?
+    f.written = std.sys.Clock.now()
+}
+
 /// Whether nothing has been committed or checkpointed past what is copied, so the log may start over.
 priv fn Follower.settled(f: Follower, x: Index) -> bool {
     x.salt1 == f.copied.salt1 && x.salt2 == f.copied.salt2 && x.frames == f.copied.frame && x.backfilled == x.frames
@@ -293,14 +441,16 @@ pub fn Follower.step(mut f: Follower, a: Attached) -> Outcome needs { std.sys.Fs
     if f.changes.data.len() >= MAX_WAITING { f.publish_changes()? }
     match f.hold {
         .Zero => {
-            if x.frames > x.backfilled { f.leave_zero(a)? }
+            if x.frames > x.backfilled && !f.copying { f.leave_zero(a)? }
         }
         .Slot(slot) => {
             if f.settled(x) { f.enter_zero(a, slot)? }
         }
         .Nothing => return f.lost("no reader slot is held"),
     }
-    if f.checkpoint_waiting(a, x)? && !f.step_aside(a)? { return f.lost("a forced checkpoint started the log over") }
+    if (f.copying && f.given_up >= 5) || !f.checkpoint_waiting(a, x)? { return .Fine }
+    f.copying = false
+    if !f.step_aside(a)? { return f.lost("a forced checkpoint started the log over") }
     .Fine
 }
 
@@ -389,6 +539,19 @@ pub struct Options {
     pub interval_ms: u64 = 1_000
     /// Copy what is there now, then return.
     pub once: bool = false
+    /// Milliseconds of changes in each file of level 1. Files of level 2 hold 10 times and those of level 3 hold
+    /// 120 times as much. A file of level 0 is deleted once it is merged and 10 times as old as this. With 0 nothing is merged or
+    /// deleted, and no full copy is made on schedule.
+    pub merge_ms: u64 = 30_000
+    /// Milliseconds between full copies, which are made only if something changed.
+    pub full_copy_ms: u64 = 86_400_000
+    /// How many milliseconds back a restore can go. Older files are deleted, apart from what this still needs.
+    pub keep_ms: u64 = 86_400_000
+}
+
+priv fn Options.check(o: Options) fails { ltx.Failed } {
+    if o.merge_ms > 0 && o.merge_ms < 1_000 { fail ltx.Failed { message: "files cannot be merged more often than once a second" } }
+    if o.full_copy_ms < 1_000 { fail ltx.Failed { message: "full copies cannot be made more often than once a second" } }
 }
 
 /// The folder beside the database that holds the position, and the queue for a bucket.
@@ -416,45 +579,108 @@ pub fn replicate(db: str, to: Place, o: Options, stop: std.sync.Atomic<bool>) ne
 }
 
 /// [[replicate]] for a folder, which needs no network.
-pub fn replicate_to_folder(db: str, dir: str, o: Options, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock, Log } fails { std.sys.IoError, ltx.Failed } {
+pub fn replicate_to_folder(db: str, dir: str, o: Options, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock, Log, std.tasks.Tasks } fails { std.sys.IoError, ltx.Failed } {
+    o.check()?
     let held = lock_state(db)?
     defer std.sys.Fs.Lock.release(move held)
     prepare(dir)?
-    follow_into(db, dir, 0, o, stop)?
+    let begin = Begin { dir: dir.clone(), copies: dir.clone() }
+    for f in list_level(dir, SNAPSHOT_LEVEL)? {
+        if f.max_txid > begin.full_txid {
+            begin.full_txid = f.max_txid
+            begin.full_ms = file_time(f.path)?
+        }
+    }
+    provide { FolderShelf(dir) } {
+        if o.once || o.merge_ms == 0 {
+            follow_into(db, begin, o, stop)?
+            if o.merge_ms > 0 { tidy_once(o) }
+            return
+        }
+        scope {
+            let tidying = fork { tidy_up(o) }
+            defer { std.tasks.Task.cancel(move tidying) }
+            follow_into(db, begin, o, stop)?
+        }
+    }
 }
 
 /// [[replicate]] for a bucket. Files go to a queue on disk first, and a second task uploads them, so a slow or missing
-/// network does not hold up following the database.
+/// network does not hold up following the database. A third task merges and deletes, and uploads full copies made on schedule.
 pub fn replicate_to_bucket(db: str, remote: Remote, o: Options, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock, Log, http.Client, std.tasks.Tasks } fails { std.sys.IoError, ltx.Failed } {
+    o.check()?
     let held = lock_state(db)?
     defer std.sys.Fs.Lock.release(move held)
     let queue = "${state_folder(db)}/${remote.queue_name()}"
+    let made = made_folder(queue)
     prepare(queue)?
-    let there = remote.newest_there(o.once, stop)?
-    let newest = settle(queue, remote, there)?
+    prepare(made)?
+    let files = remote.files_there(o.once, stop)?
+    let there = newest_file(files)
+    let begin = Begin { dir: queue.clone(), copies: made.clone(), taken: settle(queue, remote, there)? }
+    for f in files {
+        if f.level == SNAPSHOT_LEVEL && f.max_txid > begin.full_txid {
+            begin.full_txid = f.max_txid
+            begin.full_ms = f.uploaded.ns / 1_000_000
+        }
+    }
+    for folder in [queue.clone(), made] {
+        for f in list_level(folder, SNAPSHOT_LEVEL)? {
+            if f.max_txid > begin.full_txid {
+                begin.full_txid = f.max_txid
+                begin.full_ms = file_time(f.path)?
+            }
+        }
+    }
     let ended = std.sync.Atomic.new(false)
-    let left = scope {
-        let sending = fork { upload_queue(queue, remote, newest_sent(there), ended, o.once) }
-        errdefer { std.tasks.Task.cancel(move sending) }
-        follow_into(db, queue, newest, o, stop)?
-        ended.store(true, .Release)
-        std.tasks.Task.join_ok(move sending)
+    let left = provide { BucketShelf(remote, queue) } {
+        scope {
+            let sending = fork { upload_queue(queue, remote, newest_sent(there), ended, o) }
+            errdefer { std.tasks.Task.cancel(move sending) }
+            if o.once || o.merge_ms == 0 {
+                follow_into(db, begin, o, stop)?
+                ended.store(true, .Release)
+                let left = std.tasks.Task.join_ok(move sending)
+                if left == 0 && o.merge_ms > 0 { tidy_once(o) }
+                left
+            } else {
+                let tidying = fork { tidy_up(o) }
+                defer { std.tasks.Task.cancel(move tidying) }
+                follow_into(db, begin, o, stop)?
+                ended.store(true, .Release)
+                std.tasks.Task.join_ok(move sending)
+            }
+        }
     }
     if left > 0 { fail ltx.Failed { message: "$left files could not be uploaded; they stay in $queue for the next run" } }
 }
 
 /// Makes the folders in `dir` and removes what a killed copier left half written.
 priv fn prepare(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all("$dir/ltx/0")?
+    for level in 0..=MERGED_LEVELS { std.sys.Fs.make_dir_all("$dir/ltx/$level")? }
     std.sys.Fs.make_dir_all("$dir/ltx/$SNAPSHOT_LEVEL")?
     remove_unfinished(dir)?
 }
 
-/// Follows `db` and writes into `dir`, which is prepared. Transaction ids up to `taken` are not used again.
-priv fn follow_into(db: str, dir: str, taken: u64, o: Options, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock, Log } fails { std.sys.IoError, ltx.Failed } {
+/// What is known of a destination before the database is followed.
+priv struct Begin {
+    /// Prepared folders for changes and for full copies on schedule.
+    dir: str
+    copies: str
+    /// Transaction ids up to this are not used again.
+    taken: u64 = 0
+    full_txid: u64 = 0
+    full_ms: i64 = 0
+}
+
+/// Follows `db` and writes into the folders of `begin`.
+priv fn follow_into(db: str, begin: Begin, o: Options, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock, Log } fails { std.sys.IoError, ltx.Failed } {
     let state = state_folder(db)
-    let (newest, saved) = load_position(state, dir)?
-    let f = Follower { db: db.clone(), dir: dir.clone(), state, newest: std.num.max(newest, taken), changes: Changes.new() }
+    let (newest, saved) = load_position(state, begin.dir)?
+    let f = Follower {
+        db: db.clone(), dir: begin.dir.clone(), state, newest: std.num.max(newest, begin.taken), changes: Changes.new(),
+        copies: begin.copies.clone(), full_ms: begin.full_ms, full_txid: begin.full_txid,
+    }
     if saved is .Some(p) && f.newest == p.txid { f.published = p }
     loop {
         if !f.attend(o, stop)? { return }
@@ -480,9 +706,8 @@ priv fn Follower.follow(mut f: Follower, a: Attached, o: Options, stop: std.sync
     } else if !f.full_copy(a)? {
         return true
     }
-    let interval = o.interval_ms * 1_000_000
-    let written = std.sys.Clock.now()
-    let checked = written
+    f.written = std.sys.Clock.now()
+    let checked = f.written
     let warned = false
     let looked: u64 = 0
     let seen: u32 = f.copied.change
@@ -494,11 +719,13 @@ priv fn Follower.follow(mut f: Follower, a: Attached, o: Options, stop: std.sync
         let now = std.sys.Clock.now()
         if last {
             f.publish_changes()?
+            if o.once && f.copy_due(o) { let _ = f.copy_on_schedule(a, o)? }
             return false
         }
-        if now - written >= interval && f.changes.slots.len() > 0 {
-            f.publish_changes()?
-            written = std.sys.Clock.now()
+        f.publish_due(o)?
+        if f.copy_due(o) {
+            if f.copy_on_schedule(a, o)? is .Lost { return true }
+            continue
         }
         if now - checked >= 1_000_000_000 {
             checked = now

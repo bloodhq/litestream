@@ -25,6 +25,15 @@ cp -R c broken; f=$(ls broken/ltx/9/*.ltx | tail -1); printf '\x55' | dd of=$f b
 expect "reports a damaged file" "$($B restore broken -o r6.db 2>&1)" "blitestream: broken/ltx/9"
 expect "leaves no database after damage" "$(ls r6.db 2>&1)" "No such file"
 
+# The connection stays open, because closing the last one removes the log and each copy is then a full one.
+new k.db; sleep 40 | sqlite3 -cmd "SELECT count(*) FROM t" k.db >/dev/null & sleep 0.5
+for i in 2 3 4 5; do $B replicate k.db ck --once --merge-every 1s --full-copy-every 1s --keep 1s 2>/dev/null; sleep 1.2; sqlite3 k.db "INSERT INTO t VALUES($i)"; done
+$B replicate k.db ck --once --merge-every 1s --full-copy-every 1s --keep 1s 2>/dev/null
+expect "one-shot copies merge and delete too" "$(ls ck/ltx/9 | wc -l | tr -d ' ') $(ls ck/ltx/1 | wc -l | tr -d ' ')" "2 1"
+$B restore ck -o rk.db 2>/dev/null; expect "and restore" "$(sqlite3 rk.db 'PRAGMA integrity_check; SELECT count(*) FROM t')" $'ok\n5'
+expect "says that older points were deleted" "$($B restore ck -o r7.db --txid 1 2>&1)" "nothing was copied before"
+expect "refuses a time without a unit" "$($B replicate k.db ck --once --keep 5 2>&1)" "not a time"
+expect "refuses to merge all the time" "$($B replicate k.db ck --once --merge-every 5ms 2>&1)" "more often than once a second"
 nohup $B replicate a.db c </dev/null > l1 2>&1 & p=$!; sleep 1.8
 expect "a second copier is refused" "$($B replicate a.db c --once 2>&1)" "already copying"
 kill $p

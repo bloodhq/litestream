@@ -24,8 +24,9 @@ fn file_time(path: str) -> i64 needs { std.sys.Fs } fails { std.sys.IoError, ltx
     ltx.read_header(fd, path)?.time_ms
 }
 
-/// The files to apply, in order: the newest full copy, then the files that reach furthest.
-pub fn plan(from: Place, move files: Vec<Stored>, target: Target) -> Vec<Stored> needs { std.sys.Fs, std.sys.Clock, http.Client } fails { std.sys.IoError, ltx.Failed } {
+/// The files to apply, in order: the newest full copy, then the files that reach furthest. With `start` a database that
+/// already is at that transaction is continued.
+pub fn plan(from: Place, move files: Vec<Stored>, target: Target, start: u64 = 0) -> Vec<Stored> needs { std.sys.Fs, std.sys.Clock, http.Client } fails { std.sys.IoError, ltx.Failed } {
     let usable: Vec<Stored> = []
     match target {
         .Latest => { for f in move files { usable.push(f) } }
@@ -52,10 +53,10 @@ pub fn plan(from: Place, move files: Vec<Stored>, target: Target) -> Vec<Stored>
     if target is .Txid(txid) { last = txid }
     usable.sort_by { a, b => a.min_txid.cmp(b.min_txid) }
     let chosen: Vec<Stored> = []
-    let reached: u64 = 0
+    let reached = start
     let snap: Option<u64> = .None
     for i in 0..usable.len() {
-        if usable[i].level == SNAPSHOT_LEVEL && usable[i].max_txid > reached {
+        if start == 0 && usable[i].level == SNAPSHOT_LEVEL && usable[i].max_txid > reached {
             reached = usable[i].max_txid
             snap = .Some(i)
         }
@@ -72,12 +73,17 @@ pub fn plan(from: Place, move files: Vec<Stored>, target: Target) -> Vec<Stored>
             if better { best = .Some(next) }
             next += 1
         }
-        let .Some(b) = best else { fail ltx.Failed { message: "transaction ${ltx.hex(reached + 1)} is missing" } }
-        if usable[b].max_txid <= reached { fail ltx.Failed { message: "transaction ${ltx.hex(reached + 1)} is missing" } }
+        let .Some(b) = best else { fail missing(reached) }
+        if usable[b].max_txid <= reached { fail missing(reached) }
         reached = usable[b].max_txid
         chosen.push(usable[b].clone())
     }
     chosen
+}
+
+priv fn missing(reached: u64) -> ltx.Failed {
+    if reached == 0 { return ltx.Failed { message: "no full copy is left from before that point" } }
+    ltx.Failed { message: "transaction ${ltx.hex(reached + 1)} is missing" }
 }
 
 /// Files fetched from a bucket at the same time.
@@ -99,22 +105,43 @@ pub fn restore(from: Place, out: str, target: Target) -> ltx.Header needs { std.
     defer std.sys.Fs.close_quiet(move fd)
     let done: Option<ltx.Header> = .None
     let at: u64 = 0
+    let tries: u64 = 0
     while at < steps.len() {
         let end = std.num.min(at + AT_ONCE, steps.len())
-        if from is .Bucket(remote) { remote.download_all(steps[at..end], out)? }
-        for i in at..end {
-            let s = steps[i]
-            let path = if from is .Bucket(_) { part_file(out, i - at) } else { s.path.clone() }
-            let h = ltx.apply(path, fd)?
-            if h.min_txid != s.min_txid || h.max_txid != s.max_txid { fail ltx.Failed { message: "${s.path}: name and header disagree" } }
-            if from is .Bucket(_) { std.sys.Fs.remove_os(std.path.OsPath.from_str(path))? }
-            done = .Some(h)
-        }
-        at = end
+        let trouble = apply_some(from, steps[at..end], out, fd, mut done, mut at)
+        if trouble == "" { continue }
+        for n in 0..AT_ONCE { remove_file(part_file(out, n))? }
+        // A copier may have deleted a file since it was listed. Then another one holds the same changes.
+        let reached = if done is .Some(h) { h.max_txid } else { 0 }
+        let now = plan(from, from.files()?, target, reached)?
+        tries += 1
+        if tries > 5 || (now.len() > 0 && now[0].path == steps[at].path) { fail ltx.Failed { message: trouble } }
+        steps = move now
+        at = 0
     }
     let .Some(last) = done else { fail ltx.Failed { message: "nothing to restore" } }
     std.sys.Fs.sync(fd, .Stable)?
     std.sys.Fs.rename_os(std.path.OsPath.from_str(tmp), std.path.OsPath.from_str(out))?
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.parent(out) ?? "."))?
     last
+}
+
+/// Applies files in order and moves `at` past each. Returns what went wrong, or nothing.
+priv fn apply_some(from: Place, files: [Stored], out: str, fd: std.os.Fd, mut done: Option<ltx.Header>, mut at: u64) -> str needs { std.sys.Fs, std.sys.Clock, http.Client, std.tasks.Tasks } {
+    try {
+        if from is .Bucket(remote) { remote.download_all(files, out)? }
+        for i in 0..files.len() {
+            let f = files[i]
+            let path = if from is .Bucket(_) { part_file(out, i) } else { f.path.clone() }
+            let h = ltx.apply(path, fd)?
+            if h.min_txid != f.min_txid || h.max_txid != f.max_txid { fail ltx.Failed { message: "${f.path}: name and header disagree" } }
+            if from is .Bucket(_) { remove_file(path)? }
+            done = .Some(h)
+            at += 1
+        }
+        ""
+    } catch {
+        ltx.Failed { message } => message,
+        std.sys.IoError { kind, path } => "$path: ${kind.message()}",
+    }
 }

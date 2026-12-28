@@ -14,6 +14,12 @@ pub enum Cmd {
         to: str,
         @cli.Command(value_name: "MS", help: "Milliseconds between files", default: "1000")
         interval_ms: u64,
+        @cli.Command(value_name: "TIME", help: "Merge the files of each span this long into one; 0 merges and deletes nothing", default: "30s")
+        merge_every: str,
+        @cli.Command(value_name: "TIME", help: "Time between full copies", default: "24h")
+        full_copy_every: str,
+        @cli.Command(value_name: "TIME", help: "How far back a restore can go; older files are deleted", default: "24h")
+        keep: str,
         @cli.Command(help: "Copy what is there now, then exit")
         once: bool,
     },
@@ -33,6 +39,25 @@ pub enum Cmd {
         @cli.Command(positional: true, value_name: "FROM", help: "Folder, or s3://BUCKET/PATH")
         from: str,
     },
+}
+
+/// The milliseconds in a time such as `30s`, `5m`, `24h` or `7d`.
+priv fn parse_time(text: str) -> u64 fails { ltx.Failed } {
+    if text == "0" { return 0 }
+    let units: Vec<(str, u64)> = [("ms", 1), ("s", 1_000), ("m", 60_000), ("h", 3_600_000), ("d", 86_400_000)]
+    for (unit, ms) in units {
+        if !text.ends_with(unit) { continue }
+        let n: Option<u64> = try std.num.parse_u64(text[0..text.len() - unit.len()])
+        if n is .Some(v) { if v <= 1_000_000_000 { return v * ms } }
+        break
+    }
+    fail ltx.Failed { message: "$text is not a time such as 30s, 5m, 24h or 7d" }
+}
+
+test "times have a unit" {
+    assert parse_time("30s")? == 30_000 && parse_time("5m")? == 300_000 && parse_time("250ms")? == 250 && parse_time("0")? == 0
+    assert parse_time("7d")? == 7 * parse_time("24h")?
+    for bad in ["", "5", "h", "-1s", "1.5h", "99999999999d"] { assert (try parse_time(bad)) is .Err(_) }
 }
 
 priv fn target(txid: Option<str>, timestamp: Option<str>) -> litestream.Target fails { ltx.Failed } {
@@ -61,9 +86,13 @@ priv fn Cmd.address(c: Cmd) -> str {
 
 priv fn run(c: Cmd, place: litestream.Place) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, litestream.Log, http.Client, std.tasks.Tasks } fails { std.sys.IoError, ltx.Failed } {
     match c {
-        .Replicate { db, interval_ms, once, .. } => {
+        .Replicate { db, interval_ms, merge_every, full_copy_every, keep, once, .. } => {
             let never = std.sync.Atomic.new(false)
-            litestream.replicate(db, place, litestream.Options { interval_ms, once }, never)?
+            let o = litestream.Options {
+                interval_ms, once,
+                merge_ms: parse_time(merge_every)?, full_copy_ms: parse_time(full_copy_every)?, keep_ms: parse_time(keep)?,
+            }
+            litestream.replicate(db, place, o, never)?
         }
         .Restore { output, txid, timestamp, .. } => {
             let h = litestream.restore(place, output, target(txid, timestamp)?)?

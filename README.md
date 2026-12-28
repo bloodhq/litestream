@@ -81,7 +81,7 @@ milliseconds since 1970. `Place.files` lists a copy's files.
 For a bucket, use `.Bucket(litestream.Remote.new(bucket, "app")?)` with an `s3.Bucket`. Each database needs a path of its own.
 
 The caller provides `std.tasks.PoolTasks`, an HTTP client, and a `litestream.Log` for messages: `PrintLog(name)` writes them
-to standard error and `NoLog` drops them. `replicate_to_folder` needs no HTTP client or tasks.
+to standard error and `NoLog` drops them. `replicate_to_folder` needs no HTTP client.
 
 The copier can run in the program that writes the database if that program uses `bsqlite`. It must not run in a program that
 opens the same database with C SQLite: on Unix, closing a file drops the locks that SQLite holds on it in that process, which
@@ -102,6 +102,28 @@ blitestream restore /backups/app -o restored.db --timestamp 2026-12-28T09:30:00Z
 It writes one file per second while there are changes; `--interval-ms` sets another interval. When it starts again it
 continues from where it was, or writes a full copy if the database's log no longer reaches back that far.
 
+#### Merging and deleting
+
+| `replicate` option | `Options` field | Default | Meaning |
+|---|---|---|---|
+| `--merge-every` | `merge_ms` | `30s` | Merge the files of each span this long into one |
+| `--full-copy-every` | `full_copy_ms` | `24h` | Make another full copy if something changed |
+| `--keep` | `keep_ms` | `24h` | How far back a restore can go |
+
+Times are written like `30s`, `5m`, `24h` or `7d`. `--merge-every 0` merges and deletes nothing and makes only the first full copy.
+
+With the defaults, the one-second files are merged into files of 30 seconds, those into files of 5 minutes, and those
+into files of an hour. The one-second files are deleted 5 minutes after they were written. A restore to an earlier time than
+that gives the end of a 30-second span, and `--txid` takes only transactions that a file ends at, which `list` shows.
+
+Files older than `--keep` are deleted, except the newest full copy from before then and the changes after it, which a
+restore to the oldest kept moment needs. With the defaults a copy therefore holds between one and two days of history.
+A full copy is as large as the compressed database, and two or three of them are there at a time.
+
+The copier goes on copying changes while it writes a full copy, and no checkpoint can move pages into the database file until
+that is done, so the log grows meanwhile. If the writing program runs a FULL, RESTART or TRUNCATE checkpoint, the copier
+gives up the full copy and tries again later. After five times in a row it finishes the copy, and the checkpoint has to wait for it.
+
 #### Copying to S3
 
 Use `s3://BUCKET/PATH` in place of a folder. Each database needs a path of its own.
@@ -120,6 +142,9 @@ the data unencrypted.
 be reached, the queue grows on disk and the copier keeps trying, at most 30 seconds apart. A change is safe from a lost
 disk only once it is uploaded. When the copier starts, it waits for the service before it follows the database.
 
+Uploaded files stay in the queue until they are merged, so that they are not downloaded again, and a full copy is written there
+before it is uploaded. The key needs permission to list, read, write and delete objects under the path.
+
 `list` shows upload times for a bucket. `restore --timestamp` uses the time inside each file, as it does for a folder.
 
 ## The writing program
@@ -137,13 +162,12 @@ program has them open, and says so while it waits.
 
 ## Limits
 
-- Old files are never merged or deleted, so a copy keeps growing.
-- Nothing stops two databases from being copied to the same place.
+- Nothing stops two databases from being copied to the same place. Each would delete the other's files.
 - It has run only on macOS on Apple silicon, and with MinIO over `http://`. AWS, HTTPS, Linux and a power cut are untested.
 
 ## Files
 
-Changes are in `ltx/0` and full copies in `ltx/9`; a bucket has `PATH/0000` and `PATH/0009`. The copier keeps its position in
+Changes are in `ltx/0`, merged files in `ltx/1` to `ltx/3` and full copies in `ltx/9`; a bucket has `PATH/0000` to `PATH/0009`. The copier keeps its position in
 `.<database>-blitestream/` beside the database.
 
 | File | Contents |
@@ -153,6 +177,7 @@ Changes are in `ltx/0` and full copies in `ltx/9`; a bucket has `PATH/0000` and 
 | `wal.blood` | Reading the `-wal` and `-shm` files |
 | `store.blood` | The destination folder and the position file |
 | `remote.blood` | The upload queue and reading from a bucket |
+| `tidy.blood` | Merging files and deleting old ones |
 | `restore.blood` | Choosing files and rebuilding a database |
 | `log.blood` | Messages |
 | `cmd/` | The command `blitestream` |
@@ -167,9 +192,13 @@ mkdir -p out && blood test && blood build blitestream.main -o out/blitestream
 clang -O2 -o out/cwriter tests/writer.c -lsqlite3
 export BLITESTREAM_TEST_DIR=$(mktemp -d) # optional: where test databases go
 python3 tests/check.py         # live writers, checkpoints and random kills
+python3 tests/check.py --merge # the same while files are merged and deleted
+python3 tests/history.py       # every kept moment restores, and the rest is deleted
 tests/edges.sh                 # restore choices and refusals
+tests/full_disk.sh             # no room for a second full copy; macOS only
 python3 tests/litestream.py    # each tool restores the other's copies
 python3 tests/s3.py check      # check.py with copies in a bucket
+python3 tests/s3.py history    # history.py with copies in a bucket
 python3 tests/s3.py litestream # litestream.py with copies in a bucket
 python3 tests/s3.py faults     # dropped connections, a stopped server, refusals
 python3 tests/consumer.py      # a separate project that uses the last commit
