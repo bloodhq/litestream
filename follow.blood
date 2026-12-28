@@ -1,0 +1,529 @@
+/// Following a live database: which lock is held, what has been copied, and when to publish it.
+namespace litestream
+
+/// Publish early when this much changed page data is waiting in memory.
+priv const MAX_WAITING: u64 = 67_108_864
+/// How long to look closely for a moment when the log can start over, in nanoseconds.
+priv const CLOSE_LOOK: u64 = 20_000_000
+
+/// The reader slot held in the index.
+@derive(Copy, Eq, Show)
+pub enum Hold {
+    Nothing
+    /// Slot 0: no checkpoint can move a page. Every frame up to the last checkpoint is copied.
+    Zero
+    /// A slot from 1 to 4: the log cannot start over.
+    Slot { slot: u64 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    Fine
+    /// The files or the index changed underneath; attach again.
+    Lost
+}
+
+pub struct Follower {
+    pub db: str
+    pub dir: str
+    pub state: str
+    pub hold: Hold = .Nothing
+    pub page_size: u64 = 0
+    /// The newest transaction id in the destination.
+    pub newest: u64 = 0
+    /// The last published position, and the point copied into memory so far.
+    pub published: Position = Position {}
+    pub copied: Position = Position {}
+    pub changes: Changes
+    /// Why the last attachment ended.
+    pub why: str = ""
+}
+
+/// Records why the log cannot be followed further.
+priv fn Follower.lost(mut f: Follower, why: str) -> Outcome {
+    f.why = why.clone()
+    .Lost
+}
+
+priv fn Follower.broken(mut f: Follower, why: str) -> bool {
+    f.why = why.clone()
+    false
+}
+
+fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
+
+priv fn Follower.release(mut f: Follower, a: Attached) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match f.hold {
+        .Nothing => (),
+        .Zero => unlock(a.shm, LOCK_READ)?,
+        .Slot(slot) => unlock(a.shm, LOCK_READ + slot)?,
+    }
+    f.hold = .Nothing
+}
+
+/// Copies the frames after `f.copied` up to the ones `x` describes into memory. False when they
+/// are not a continuation.
+priv fn Follower.read_to(mut f: Follower, x: Index) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if x.frames < f.copied.frame { return f.broken("the log is shorter than what was copied") }
+    if x.frames == f.copied.frame { return true }
+    let log = std.sys.Fs.open("${f.db}-wal", .Read) catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound => return f.broken("the log file is gone"),
+        _ => ?,
+    }
+    defer std.sys.Fs.close_quiet(move log)
+    let .Some(head) = read_wal_header(log)? else { return f.broken("the log has no valid header") }
+    if head.salt1 != x.salt1 || head.salt2 != x.salt2 || head.page_size != x.page_size { return f.broken("the log and its index disagree") }
+    let start = if f.copied.frame == 0 { head.sum } else { f.copied.sum }
+    let .Some(sum) = f.changes.read(log, head, f.copied.frame, x.frames, start)? else { return f.broken("a frame in the log does not follow the ones before it") }
+    if sum != x.sum { return f.broken("the last frame does not match the index") }
+    f.copied.frame = x.frames
+    f.copied.sum = sum
+    f.copied.change = x.change
+    f.copied.pages = x.pages
+    f.copied.log_id = std.sys.Fs.stat_fd(log)?.inode
+    true
+}
+
+/// Points `f.copied` at the empty start of the log `x` describes.
+priv fn Follower.start_log(mut f: Follower, x: Index) {
+    f.copied.frame = 0
+    f.copied.salt1 = x.salt1
+    f.copied.salt2 = x.salt2
+    if x.frames == 0 { f.copied.change = x.change }
+}
+
+/// Takes slot 0 and checks that the log continues from `f.copied` with nothing missing. Slot 0 is
+/// held afterwards either way; false means a full copy is needed. `started` says this is a new
+/// attachment.
+pub fn Follower.rejoin(mut f: Follower, a: Attached, started: bool) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
+    f.release(a)?
+    let held = for _ in 0u64..5_000 {
+        if share(a.shm, LOCK_READ)? { break true }
+        pause(1)
+    } else { false }
+    if !held { fail ltx.Failed { message: "a checkpoint has held its lock for 5 seconds" } }
+    f.hold = .Zero
+    let .Some(x) = a.sample()? else { return false }
+    let from = f.copied
+    // An empty log has no frame to recognize after this program was away.
+    if from.frame == 0 && started { return false }
+    if x.salt1 == from.salt1 && x.salt2 == from.salt2 {
+        // The same log. The frame copied last has to be there with the same checksum.
+        if x.frames < from.frame || (from.frame > 0 && !f.has_frame(from)?) { return false }
+        return f.read_to(x)?
+    }
+    // A log that started over once has the next first salt and reuses the file. The commit counter
+    // then shows whether anything was committed between the last copied frame and the restart.
+    if x.salt1 != from.salt1.wrapping_add(1) || !f.same_log_file(from.log_id)? { return false }
+    let before = f.changes.commits
+    f.start_log(x)
+    if !f.read_to(x)? { return false }
+    let commits = (f.changes.commits - before).to_u32()
+    let expected = from.change.wrapping_add(commits)
+    // `bsqlite` counts the restart itself and steps the second salt too; C SQLite does neither.
+    if x.salt2 == from.salt2.wrapping_add(1) { x.change == expected.wrapping_add(1) } else { x.change == expected }
+}
+
+priv fn Follower.same_log_file(f: Follower, id: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat("${f.db}-wal") catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound => return false,
+        _ => ?,
+    }
+    st.inode == id
+}
+
+/// Whether the log on disk holds the frame `p` ends at.
+priv fn Follower.has_frame(f: Follower, p: Position) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let log = std.sys.Fs.open("${f.db}-wal", .Read) catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound => return false,
+        _ => ?,
+    }
+    defer std.sys.Fs.close_quiet(move log)
+    if std.sys.Fs.stat_fd(log)?.inode != p.log_id { return false }
+    let .Some(head) = read_wal_header(log)? else { return false }
+    if head.salt1 != p.salt1 || head.salt2 != p.salt2 { return false }
+    sum_at(log, head, p.frame)? == .Some(p.sum)
+}
+
+/// Writes the whole database as one file. Slot 0 must be held: the main file then cannot change,
+/// and pages newer than it are in the log, which cannot start over while they are.
+pub fn Follower.full_copy(mut f: Follower, a: Attached) -> bool needs { std.sys.Fs, std.sys.Clock, Log } fails { std.sys.IoError, ltx.Failed } {
+    f.changes.clear()
+    let .Some(x) = a.sample()? else { return false }
+    let size = std.sys.Fs.stat_fd(a.main)?.len
+    let page_size = f.page_size
+    f.start_log(x)
+    f.copied.sum = Sum {}
+    f.copied.change = x.change
+    f.copied.pages = size / page_size
+    f.copied.log_id = 0
+    if x.frames > x.backfilled {
+        // Only frames a checkpoint has not moved yet are needed; the checksum chain starts there.
+        f.copied.frame = x.backfilled
+        let log = std.sys.Fs.open("${f.db}-wal", .Read)?
+        defer std.sys.Fs.close_quiet(move log)
+        let .Some(head) = read_wal_header(log)? else { return false }
+        if head.salt1 != x.salt1 || head.salt2 != x.salt2 { return false }
+        let .Some(sum) = sum_at(log, head, x.backfilled)? else { return false }
+        f.copied.sum = sum
+        if !f.read_to(x)? { return false }
+    } else if x.frames > 0 {
+        f.copied.frame = x.frames
+        f.copied.sum = x.sum
+        f.copied.pages = x.pages
+        f.copied.log_id = std.sys.Fs.stat("${f.db}-wal")?.inode
+    }
+    let pages = f.copied.pages
+    let txid = f.newest + 1
+    let h = ltx.Header { page_size, commit: pages, min_txid: 1, max_txid: txid, time_ms: f.next_time() }
+    let path = ltx_path(f.dir, SNAPSHOT_LEVEL, 1, txid)
+    let tmp = "$path.tmp"
+    let fd = std.sys.Fs.open(tmp, .ReadWriteCreateTrunc)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let e = ltx.Encoder.new(h)
+    let zero: Vec<u8> = Vec.filled(page_size, 0u8)
+    let batch = 1_048_576 / page_size
+    let buf = std.bytes.Bytes.new()
+    let done: u64 = 0
+    while done < pages {
+        let n = std.num.min(batch, pages - done)
+        buf.clear()
+        let _ = std.sys.Fs.read_at(a.main, done * page_size, n * page_size, mut buf)?
+        for i in 0..n {
+            let pgno = done + i + 1
+            if pgno == ltx.lock_page(page_size) { continue }
+            if f.changes.slots.lookup(pgno.to_u32()) is .Some(at) {
+                e.page(fd, pgno, f.changes.data.view_range(at, at + page_size))?
+            } else if (i + 1) * page_size <= buf.len() {
+                e.page(fd, pgno, buf.view_range(i * page_size, (i + 1) * page_size))?
+            } else {
+                e.page(fd, pgno, zero)?
+            }
+        }
+        done += n
+    }
+    let sum = e.finish(fd)?
+    f.finish(fd, tmp, path, txid, sum, h.time_ms)?
+    say("wrote a full copy of $pages pages as transaction ${ltx.hex(txid)}")
+    true
+}
+
+/// The page size in the main file's header. The index has none while the log is empty.
+priv fn main_page_size(main: std.os.Fd) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, ltx.Failed } {
+    let b = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(main, 0, 100, mut b)?
+    let size = if b.len() < 100 { 0 } else { std.bytes.load_u16_be(b, 16).to_u64() }
+    if size == 1 { return 65_536 }
+    if size < 512 || (size & (size - 1)) != 0 { fail ltx.Failed { message: "the database header has a bad page size" } }
+    size
+}
+
+priv fn Follower.next_time(f: Follower) -> i64 needs { std.sys.Clock } {
+    std.num.max(std.sys.Clock.wall().ns / 1_000_000, f.published.time_ms)
+}
+
+priv fn Follower.finish(mut f: Follower, fd: std.os.Fd, tmp: str, path: str, txid: u64, sum: u64, time_ms: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    f.copied.txid = txid
+    f.copied.file_sum = sum
+    f.copied.time_ms = time_ms
+    publish(fd, tmp, path, f.state, f.copied, f.published)?
+    f.newest = txid
+    f.published = f.copied
+    f.changes.clear()
+}
+
+/// Writes the changes waiting in memory as the next transaction.
+pub fn Follower.publish_changes(mut f: Follower) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
+    if f.changes.slots.len() == 0 { return }
+    let page_size = f.page_size
+    let same_log = f.copied.salt1 == f.published.salt1 && f.copied.salt2 == f.published.salt2
+    let first = if same_log { f.published.frame + 1 } else { 1 }
+    let txid = f.newest + 1
+    let pages = f.copied.pages
+    let offset = frame_at(first, page_size)
+    let h = ltx.Header {
+        page_size, commit: pages, min_txid: txid, max_txid: txid, time_ms: f.next_time(),
+        wal_offset: offset, wal_size: frame_at(f.copied.frame + 1, page_size) - offset,
+        salt1: f.copied.salt1, salt2: f.copied.salt2,
+    }
+    let path = ltx_path(f.dir, 0, txid, txid)
+    let tmp = "$path.tmp"
+    let fd = std.sys.Fs.open(tmp, .ReadWriteCreateTrunc)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let e = ltx.Encoder.new(h)
+    // A page added to the database but never written to the log is a free page. Litestream's
+    // compaction expects every added page, so those are stored as zeros.
+    let zero: Vec<u8> = Vec.filled(page_size, 0u8)
+    let grown = f.published.pages + 1
+    let locked = ltx.lock_page(page_size)
+    for p in f.changes.pages() {
+        let pgno = p.to_u64()
+        if pgno > pages { break }
+        while grown < pgno {
+            if grown != locked { e.page(fd, grown, zero)? }
+            grown += 1
+        }
+        if grown == pgno { grown += 1 }
+        if pgno == locked { continue }
+        let .Some(at) = f.changes.slots.lookup(p) else { continue }
+        e.page(fd, pgno, f.changes.data.view_range(at, at + page_size))?
+    }
+    while grown <= pages {
+        if grown != locked { e.page(fd, grown, zero)? }
+        grown += 1
+    }
+    let sum = e.finish(fd)?
+    f.finish(fd, tmp, path, txid, sum, h.time_ms)?
+}
+
+/// Whether nothing has been committed or checkpointed past what is copied, so the log may start over.
+priv fn Follower.settled(f: Follower, x: Index) -> bool {
+    x.salt1 == f.copied.salt1 && x.salt2 == f.copied.salt2 && x.frames == f.copied.frame && x.backfilled == x.frames
+}
+
+/// One look at the log: copy what is new, then hold the lock that fits.
+pub fn Follower.step(mut f: Follower, a: Attached) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
+    let .Some(x) = a.sample()? else { return f.lost("the index stopped being valid") }
+    if x.salt1 != f.copied.salt1 || x.salt2 != f.copied.salt2 {
+        // Slot 0 was held since everything in the old log was copied, so the new log is complete.
+        if f.hold != Hold.Zero { return f.lost("the log started over too early") }
+        f.start_log(x)
+    }
+    if !f.read_to(x)? { return .Lost }
+    if f.changes.data.len() >= MAX_WAITING { f.publish_changes()? }
+    match f.hold {
+        .Zero => {
+            if x.frames > x.backfilled { f.leave_zero(a)? }
+        }
+        .Slot(slot) => {
+            if f.settled(x) { f.enter_zero(a, slot)? }
+        }
+        .Nothing => return f.lost("no reader slot is held"),
+    }
+    if f.checkpoint_waiting(a, x)? && !f.step_aside(a)? { return f.lost("a forced checkpoint started the log over") }
+    .Fine
+}
+
+/// Moves from slot 0 to a slot that lets checkpoints run. Frames are waiting to be checkpointed, so
+/// the log cannot start over in between.
+priv fn Follower.leave_zero(mut f: Follower, a: Attached) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let .Some(slot) = a.take_slot()? else { return }
+    let still = match a.sample()? {
+        .Some(y) => y.salt1 == f.copied.salt1 && y.salt2 == f.copied.salt2 && y.frames > y.backfilled,
+        .None => false,
+    }
+    if still {
+        unlock(a.shm, LOCK_READ)?
+        f.hold = .Slot(slot)
+    } else {
+        unlock(a.shm, LOCK_READ + slot)?
+    }
+}
+
+/// Moves to slot 0 once everything is copied and checkpointed, which lets the log start over.
+priv fn Follower.enter_zero(mut f: Follower, a: Attached, slot: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !share(a.shm, LOCK_READ)? { return }
+    let still = match a.sample()? {
+        .Some(y) => f.settled(y),
+        .None => false,
+    }
+    if still {
+        unlock(a.shm, LOCK_READ + slot)?
+        f.hold = .Zero
+    } else {
+        unlock(a.shm, LOCK_READ)?
+    }
+}
+
+/// Whether a checkpoint is waiting for this program. A forced `bsqlite` checkpoint keeps the write
+/// and checkpoint locks while it waits for slot 0, and then for slots 1 to 4 together. An automatic
+/// checkpoint or a writer starting the log over can hold the same two locks through a disk sync,
+/// but the first has published how far it is copying and the second already has slots 1 to 4.
+priv fn Follower.checkpoint_waiting(f: Follower, a: Attached, x: Index) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for i in 0u64..10 {
+        if !taken(a.shm, LOCK_CHECKPOINT)? || !taken(a.shm, LOCK_WRITE)? { return false }
+        if f.hold == Hold.Zero {
+            if taken(a.shm, LOCK_READ + 1)? && taken(a.shm, LOCK_READ + 2)? && taken(a.shm, LOCK_READ + 3)? && taken(a.shm, LOCK_READ + 4)? { return false }
+        } else if !taken(a.shm, LOCK_READ)? {
+            return false
+        }
+        let .Some(y) = a.sample()? else { return false }
+        if y.change != x.change || y.frames != x.frames || y.salt1 != x.salt1 || y.attempted > y.backfilled { return false }
+        pause(1)
+    }
+    true
+}
+
+/// Lets a checkpoint that needs every reader slot finish. False when a full copy is needed.
+priv fn Follower.step_aside(mut f: Follower, a: Attached) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
+    let .Some(x) = a.sample()? else { return false }
+    // The writer's lock is held, so nothing can be committed while everything is copied.
+    if x.salt1 != f.copied.salt1 || x.salt2 != f.copied.salt2 || x.frames != f.copied.frame { return true }
+    f.release(a)?
+    for _ in 0u64..5_000 {
+        if !taken(a.shm, LOCK_CHECKPOINT)? { break }
+        pause(1)
+    }
+    f.rejoin(a, false)?
+}
+
+/// Attaches, waiting until the database can be followed. `bsqlite` opens a database without waiting
+/// for locks, so opening an unused one here could make a program starting at that moment fail.
+/// Unless `now` is set, that program gets a second to open it first. Once `stop` is set it tries a last time.
+priv fn wait_for(path: str, now: bool, stop: std.sync.Atomic<bool>) -> Attached needs { std.sys.Fs, std.sys.Clock, Log } fails { std.sys.IoError, ltx.Failed } {
+    let tries: u64 = 0
+    let why: str = ""
+    loop {
+        let last = stop.load(.Acquire)
+        if attach(path, now || last || tries >= 10, mut why)? is .Some(a) { return move a }
+        if last { fail ltx.Failed { message: "stopped before $path could be copied: $why" } }
+        tries += 1
+        if tries == 30 { say("waiting for $path: $why") }
+        pause(100)
+    }
+}
+
+@derive(Copy)
+pub struct Options {
+    /// Milliseconds between files.
+    pub interval_ms: u64 = 1_000
+    /// Copy what is there now, then return.
+    pub once: bool = false
+}
+
+/// The folder beside the database that holds the position, and the queue for a bucket.
+priv fn state_folder(db: str) -> str {
+    std.path.join(std.path.parent(db) ?? ".", ".${std.path.file_name(db) ?? "db"}-blitestream")
+}
+
+/// Holds the state folder's lock, so that one copier at a time follows `db`.
+priv fn lock_state(db: str) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { std.sys.IoError, ltx.Failed } {
+    let state = state_folder(db)
+    std.sys.Fs.make_dir_all(state)?
+    match std.sys.Fs.try_lock_path("$state/lock")? {
+        .None => fail ltx.Failed { message: "another copier is already copying $db" },
+        .Some(held) => move held,
+    }
+}
+
+/// Copies the changes in the database at `db` to `to` until `stop` is set, or once. What was committed before `stop` was set is
+/// copied before this returns, or it fails. Files that could not be uploaded wait beside the database for the next run.
+pub fn replicate(db: str, to: Place, o: Options, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock, Log, http.Client, std.tasks.Tasks } fails { std.sys.IoError, ltx.Failed } {
+    match to {
+        .Folder(dir) => replicate_to_folder(db, dir, o, stop)?,
+        .Bucket(remote) => replicate_to_bucket(db, remote, o, stop)?,
+    }
+}
+
+/// [[replicate]] for a folder, which needs no network.
+pub fn replicate_to_folder(db: str, dir: str, o: Options, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock, Log } fails { std.sys.IoError, ltx.Failed } {
+    let held = lock_state(db)?
+    defer std.sys.Fs.Lock.release(move held)
+    prepare(dir)?
+    follow_into(db, dir, 0, o, stop)?
+}
+
+/// [[replicate]] for a bucket. Files go to a queue on disk first, and a second task uploads them, so a slow or missing
+/// network does not hold up following the database.
+pub fn replicate_to_bucket(db: str, remote: Remote, o: Options, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock, Log, http.Client, std.tasks.Tasks } fails { std.sys.IoError, ltx.Failed } {
+    let held = lock_state(db)?
+    defer std.sys.Fs.Lock.release(move held)
+    let queue = "${state_folder(db)}/${remote.queue_name()}"
+    prepare(queue)?
+    let there = remote.newest_there(o.once, stop)?
+    let newest = settle(queue, remote, there)?
+    let ended = std.sync.Atomic.new(false)
+    let left = scope {
+        let sending = fork { upload_queue(queue, remote, newest_sent(there), ended, o.once) }
+        errdefer { std.tasks.Task.cancel(move sending) }
+        follow_into(db, queue, newest, o, stop)?
+        ended.store(true, .Release)
+        std.tasks.Task.join_ok(move sending)
+    }
+    if left > 0 { fail ltx.Failed { message: "$left files could not be uploaded; they stay in $queue for the next run" } }
+}
+
+/// Makes the folders in `dir` and removes what a killed copier left half written.
+priv fn prepare(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$dir/ltx/0")?
+    std.sys.Fs.make_dir_all("$dir/ltx/$SNAPSHOT_LEVEL")?
+    remove_unfinished(dir)?
+}
+
+/// Follows `db` and writes into `dir`, which is prepared. Transaction ids up to `taken` are not used again.
+priv fn follow_into(db: str, dir: str, taken: u64, o: Options, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock, Log } fails { std.sys.IoError, ltx.Failed } {
+    let state = state_folder(db)
+    let (newest, saved) = load_position(state, dir)?
+    let f = Follower { db: db.clone(), dir: dir.clone(), state, newest: std.num.max(newest, taken), changes: Changes.new() }
+    if saved is .Some(p) && f.newest == p.txid { f.published = p }
+    loop {
+        if !f.attend(o, stop)? { return }
+        say("attaching again: ${f.why}")
+        pause(20)
+    }
+}
+
+priv fn Follower.attend(mut f: Follower, o: Options, stop: std.sync.Atomic<bool>) -> bool needs { std.sys.Fs, std.sys.Clock, Log } fails { std.sys.IoError, ltx.Failed } {
+    let a = wait_for(f.db, o.once, stop)?
+    defer Attached.close(move a)
+    f.follow(a, o, stop)?
+}
+
+/// Follows one attachment. True when the caller should attach again.
+priv fn Follower.follow(mut f: Follower, a: Attached, o: Options, stop: std.sync.Atomic<bool>) -> bool needs { std.sys.Fs, std.sys.Clock, Log } fails { std.sys.IoError, ltx.Failed } {
+    f.hold = .Nothing
+    f.changes.clear()
+    f.copied = f.published
+    f.page_size = main_page_size(a.main)?
+    if f.rejoin(a, true)? {
+        say("continuing after transaction ${ltx.hex(f.newest)}")
+    } else if !f.full_copy(a)? {
+        return true
+    }
+    let interval = o.interval_ms * 1_000_000
+    let written = std.sys.Clock.now()
+    let checked = written
+    let warned = false
+    let looked: u64 = 0
+    let seen: u32 = f.copied.change
+    loop {
+        // Read before the log, so that a change committed before the stop is seen.
+        let last = o.once || stop.load(.Acquire)
+        if f.step(a)? is .Lost { return true }
+        let .Some(x) = a.sample()? else { return true }
+        let now = std.sys.Clock.now()
+        if last {
+            f.publish_changes()?
+            return false
+        }
+        if now - written >= interval && f.changes.slots.len() > 0 {
+            f.publish_changes()?
+            written = std.sys.Clock.now()
+        }
+        if now - checked >= 1_000_000_000 {
+            checked = now
+            if !a.current(f.db)? {
+                f.why = "the database files were replaced"
+                return true
+            }
+            if x.frames > 100_000 && !warned {
+                warned = true
+                say("the log has ${x.frames} frames; check that automatic checkpoints are on in the writing program")
+            }
+        }
+        // Once a log is long enough to be checkpointed, every commit checkpoints again until the log
+        // starts over. Look closely for a moment to allow that, as long as checkpoints get further.
+        if x.backfilled > 0 && x.backfilled != looked && f.hold != Hold.Zero {
+            let until = std.sys.Clock.now() + CLOSE_LOOK
+            while std.sys.Clock.now() < until && f.hold != Hold.Zero {
+                if f.step(a)? is .Lost { return true }
+                std.sys.Clock.sleep(std.time.Duration { ns: 100_000 })
+            }
+            looked = x.backfilled
+            continue
+        }
+        // Each commit after a checkpoint pays for another one, so follow a busy log closely.
+        pause(if x.change != seen { 5 } else { 25 })
+        seen = x.change
+    }
+}

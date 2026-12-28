@@ -1,0 +1,104 @@
+/// Copies the changes in a live SQLite database to a folder or an S3 bucket, and restores it to an earlier point.
+namespace blitestream
+
+priv const VERSION: str = "0.1.0"
+
+/// Copy a live SQLite database to a folder or an S3 bucket as it changes, and restore it.
+@derive(cli.Command)
+pub enum Cmd {
+    @cli.Command(help: "Copy each change in DB until stopped")
+    Replicate {
+        @cli.Command(positional: true, value_name: "DB", help: "Database file, in WAL mode")
+        db: str,
+        @cli.Command(positional: true, value_name: "TO", help: "Folder, or s3://BUCKET/PATH")
+        to: str,
+        @cli.Command(value_name: "MS", help: "Milliseconds between files", default: "1000")
+        interval_ms: u64,
+        @cli.Command(help: "Copy what is there now, then exit")
+        once: bool,
+    },
+    @cli.Command(help: "Rebuild a database from its copy")
+    Restore {
+        @cli.Command(positional: true, value_name: "FROM", help: "Folder, or s3://BUCKET/PATH")
+        from: str,
+        @cli.Command(short: "o", value_name: "DB", help: "File to create")
+        output: str,
+        @cli.Command(value_name: "HEX", help: "Restore up to this transaction id")
+        txid: Option<str>,
+        @cli.Command(value_name: "TIME", help: "Restore the last copy made before this time, such as 2026-12-28T09:30:00Z")
+        timestamp: Option<str>,
+    },
+    @cli.Command(help: "List the files of a copy and the times they were written or uploaded")
+    List {
+        @cli.Command(positional: true, value_name: "FROM", help: "Folder, or s3://BUCKET/PATH")
+        from: str,
+    },
+}
+
+priv fn target(txid: Option<str>, timestamp: Option<str>) -> litestream.Target fails { ltx.Failed } {
+    if txid is .Some(text) {
+        if timestamp is .Some(_) { fail ltx.Failed { message: "give --txid or --timestamp, not both" } }
+        let .Some(v) = litestream.parse_hex(text) else { fail ltx.Failed { message: "--txid takes a hexadecimal number" } }
+        return .Txid(v)
+    }
+    if timestamp is .Some(text) {
+        let t = std.time.parse_rfc3339(text) catch {
+            _ => fail ltx.Failed { message: "--timestamp takes a time such as 2026-12-28T09:30:00Z" }
+        }
+        // Files carry whole milliseconds: round up so one from the same millisecond counts.
+        return .Before((t.ns + 999_999) / 1_000_000)
+    }
+    .Latest
+}
+
+priv fn Cmd.address(c: Cmd) -> str {
+    match c {
+        .Replicate { to, .. } => to.clone(),
+        .Restore { from, .. } => from.clone(),
+        .List { from } => from.clone(),
+    }
+}
+
+priv fn run(c: Cmd, place: litestream.Place) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, litestream.Log, http.Client, std.tasks.Tasks } fails { std.sys.IoError, ltx.Failed } {
+    match c {
+        .Replicate { db, interval_ms, once, .. } => {
+            let never = std.sync.Atomic.new(false)
+            litestream.replicate(db, place, litestream.Options { interval_ms, once }, never)?
+        }
+        .Restore { output, txid, timestamp, .. } => {
+            let h = litestream.restore(place, output, target(txid, timestamp)?)?
+            let when = std.time.format_rfc3339(std.time.Timestamp { ns: h.time_ms * 1_000_000 })
+            std.sys.Stdio.eprintln("blitestream: restored $output to transaction ${ltx.hex(h.max_txid)}, copied at $when")
+        }
+        .List { .. } => {
+            let files = place.files()?
+            files.sort_by { a, b => a.max_txid.cmp(b.max_txid) }
+            for f in files {
+                // The time inside a file in a bucket would take a request each.
+                let time = if place is .Bucket(_) { f.uploaded } else { std.time.Timestamp { ns: place.time_of(f)? * 1_000_000 } }
+                let when = std.time.format_rfc3339(time)
+                std.sys.Stdio.write_out("${ltx.hex(f.min_txid)}-${ltx.hex(f.max_txid)} level ${f.level} $when\n")?
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+    let c: Cmd = try { cli.parse_versioned<Cmd>("blitestream", VERSION, std.os.args())? } catch { u => return cli.report(move u) }
+    try {
+        let place = parse_place(c.address())?
+        // The owner chose the address, which may be on this machine or its network.
+        let web = http.ClientFetchConfig { allow_http: place.is_plain_http(), allow_private_ips: true }
+        provide { std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(web), litestream.PrintLog("blitestream") } { run(c, place)? }
+        0
+    } catch {
+        ltx.Failed { message } => {
+            std.sys.Stdio.eprintln("blitestream: $message")
+            1
+        }
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("blitestream: $path: ${kind.message()}")
+            1
+        }
+    }
+}

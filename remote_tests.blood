@@ -1,0 +1,36 @@
+namespace litestream
+
+priv fn remote() -> Remote {
+    Remote { bucket: s3.Bucket { name: "b", zone: "us-east-1", endpoint: "https://example.com", access_key: "k", secret_key: "s" }, path: "a/db" }
+}
+
+test "object names are those of Litestream" {
+    let key = remote().key(9, 1, 0x2a)
+    assert key == "a/db/0009/0000000000000001-000000000000002a.ltx"
+    let .Some(f) = remote().parse_key(key, 5) else { fail ltx.Failed { message: key } }
+    assert f.level == 9 && f.min_txid == 1 && f.max_txid == 0x2a && f.path == key && f.size == 5
+    for other in ["a/db/0009/", "a/db/000", "a/db/000a/0000000000000001-000000000000002a.ltx", "a/db2/0009/0000000000000001-000000000000002a.ltx", "a/db/0009/x/0000000000000001-000000000000002a.ltx"] {
+        assert remote().parse_key(other, 5).is_none()
+    }
+}
+
+test "another destination has another queue" {
+    let other = remote()
+    other.path = "a/db2"
+    assert other.queue_name() != remote().queue_name()
+}
+
+test "only failures that may pass are tried again" {
+    let e = s3.Failed { status: 0, code: "", message: "", body: "" }
+    assert may_pass(e)
+    e.status = 503
+    assert may_pass(e)
+    e.status = 403
+    assert !may_pass(e)
+}
+
+test "a path in a bucket loses its extra slashes and cannot be empty" {
+    let b = remote().bucket.clone()
+    assert Remote.new(b, "/a//db/")?.path == "a/db"
+    assert (try Remote.new(b, "/")) is .Err(_)
+}

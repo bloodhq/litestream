@@ -1,0 +1,65 @@
+/// consumer DB ROWS FOLDER, or consumer DB ROWS PATH ENDPOINT BUCKET KEY SECRET: writes ROWS rows to the database DB while
+/// another task of the same program copies it to a folder, or to a path in a bucket.
+/// The copier is told to stop right after the last commit. DB.restored is then made from the copy.
+namespace consumer
+
+priv fn write(path: str, rows: u64) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.set_busy_timeout(std.time.Duration { ns: 1_000_000_000 })
+    for i in 1..=rows {
+        let _ = db.exec("INSERT INTO t VALUES($i, hex(zeroblob(${i * 37 % 1500})) || '$i')")?
+        std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
+    }
+}
+
+/// Copies and returns what went wrong, or nothing.
+priv fn copy(db: str, to: litestream.Place, stop: std.sync.Atomic<bool>) -> str needs { std.sys.Fs, std.sys.Clock, litestream.Log, http.Client, std.tasks.Tasks } {
+    try {
+        litestream.replicate(db, to, litestream.Options { interval_ms: 100 }, stop)?
+        ""
+    } catch {
+        ltx.Failed { message } => message,
+        std.sys.IoError { kind, path } => "$path: ${kind.message()}",
+    }
+}
+
+priv fn run(path: str, to: litestream.Place, rows: u64) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, litestream.Log, http.Client, std.tasks.Tasks } {
+    let stop = std.sync.Atomic.new(false)
+    let (wrote, copied) = scope {
+        let copying = fork { copy(path, to, stop) }
+        let wrote = match try write(path, rows) { .Ok(_) => "", .Err(e) => bsqlite.error_text(e) }
+        stop.store(true, .Release)
+        (wrote, std.tasks.Task.join_ok(move copying))
+    }
+    if wrote != "" || copied != "" {
+        std.sys.Stdio.eprintln("writing: $wrote; copying: $copied")
+        return 1
+    }
+    try {
+        let h = litestream.restore(to, "$path.restored", .Latest)?
+        std.sys.Stdio.eprintln("restored transaction ${h.max_txid}")
+        0
+    } catch {
+        ltx.Failed { message } => {
+            std.sys.Stdio.eprintln("restoring: $message")
+            1
+        }
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("restoring: $path: ${kind.message()}")
+            1
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+    let words = std.os.args()
+    let rows: u64 = std.num.parse_u64(words[1]) catch { _ => return 2 }
+    let to: litestream.Place = .Folder(words[2].clone())
+    if words.len() > 3 {
+        let bucket = s3.Bucket { name: words[4].clone(), zone: "us-east-1", endpoint: words[3].clone(), access_key: words[5].clone(), secret_key: words[6].clone(), path_style: true, sign_body: true }
+        to = .Bucket(litestream.Remote.new(bucket, words[2]) catch { _ => return 2 })
+    }
+    let web = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(web), litestream.PrintLog("consumer") } { run(words[0], to, rows) }
+}

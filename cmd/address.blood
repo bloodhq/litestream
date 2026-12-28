@@ -1,0 +1,30 @@
+/// Destinations as they are written on the command line.
+namespace blitestream
+
+/// Reads a folder's path or `s3://BUCKET/PATH`. Keys, region and endpoint come from the environment, as for other S3 tools.
+fn parse_place(text: str) -> litestream.Place needs { std.sys.Env } fails { ltx.Failed } {
+    if !text.starts_with("s3://") { return .Folder(text.clone()) }
+    let rest = text[5..text.len()].clone()
+    let cut = std.text.find(rest, "/") ?? rest.len()
+    let name = rest[0..cut].clone()
+    let inside = rest[cut..rest.len()].clone()
+    let zone = setting(["AWS_REGION", "AWS_DEFAULT_REGION"]) ?? "us-east-1"
+    let own = setting(["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL", "LITESTREAM_S3_ENDPOINT"])
+    let endpoint = own.clone() ?? "https://s3.$zone.amazonaws.com"
+    let access_key = setting(["AWS_ACCESS_KEY_ID", "LITESTREAM_ACCESS_KEY_ID"]) ?? fail ltx.Failed { message: "AWS_ACCESS_KEY_ID is not set" }
+    let secret_key = setting(["AWS_SECRET_ACCESS_KEY", "LITESTREAM_SECRET_ACCESS_KEY"]) ?? fail ltx.Failed { message: "AWS_SECRET_ACCESS_KEY is not set" }
+    let bucket = s3.Bucket {
+        name, zone, access_key, secret_key,
+        session_token: setting(["AWS_SESSION_TOKEN"]) ?? "",
+        path_style: own.is_some(),
+        sign_body: endpoint.starts_with("http://"),
+        endpoint,
+    }
+    .Bucket(litestream.Remote.new(bucket, inside)?)
+}
+
+/// The first of these variables that has a value.
+priv fn setting(names: [str]) -> Option<str> needs { std.sys.Env } {
+    for n in names { if std.sys.Env.var(n) is .Some(v) && v != "" { return .Some(v.clone()) } }
+    .None
+}

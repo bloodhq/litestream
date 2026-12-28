@@ -1,0 +1,93 @@
+/// Test writer: commits numbered transactions to a database through `bsqlite` and reports how long
+/// each took. `tests/writer.c` does the same through C SQLite.
+///
+/// blitewriter DB COMMITS PAUSE_US BUSY_MS CHECKPOINT_EVERY MODE [TIMES]
+///
+/// TIMES is a file to write each commit's id and wall-clock time to.
+namespace blitewriter
+
+priv fn number(words: Vec<str>, i: u64) -> u64 {
+    let v: Option<u64> = try std.num.parse_u64(words[i])
+    v.unwrap_or(0)
+}
+
+/// The whole number in the first row's `column`.
+priv fn whole(r: bsqlite.RowSet, column: u64) -> u64 {
+    match r.cell(0, column) {
+        .Some(bsqlite.OwnedVal.Int(v)) => v.to_u64(),
+        _ => 0,
+    }
+}
+
+/// Runs one transaction. Everything it writes depends only on `id`.
+priv fn commit_one(mut db: bsqlite.Database, id: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let amount = id * 7919 % 1000
+    let key = id * 31 % 500
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let _ = db.exec("INSERT INTO ledger VALUES($id, $amount, 'entry $id')")?
+    let _ = db.exec("UPDATE totals SET n = n + 1, total = total + $amount")?
+    let _ = if id % 5 == 0 { db.exec("DELETE FROM churn WHERE k = $key")? }
+        else { db.exec("INSERT OR REPLACE INTO churn VALUES($key, hex(zeroblob(${id * 37 % 1500})) || '$id')")? }
+    let _ = db.exec("COMMIT")?
+}
+
+priv fn run(words: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error, std.sys.IoError } {
+    let commits = number(words, 1)
+    let pause = std.time.Duration { ns: (number(words, 2) * 1_000).to_i64() }
+    let every = number(words, 4)
+    let db = bsqlite.Database.open_rw(words[0])?
+    defer bsqlite.Database.close(move db)
+    db.set_busy_timeout(std.time.Duration { ns: (number(words, 3) * 1_000_000).to_i64() })
+    let start = db.query("SELECT n FROM totals")?
+    let first = whole(start, 0) + 1
+    let times: Vec<u64> = []
+    let clock = std.bytes.Bytes.new()
+    let busy: u64 = 0
+    let refused: u64 = 0
+    let began = std.sys.Clock.now()
+    for id in first..first + commits {
+        loop {
+            let t = std.sys.Clock.now()
+            match try commit_one(mut db, id) {
+                .Ok(_) => {
+                    times.push(std.sys.Clock.now() - t)
+                    clock.push_str("$id ${std.sys.Clock.wall().ns}\n")
+                    break
+                }
+                .Err(e) => {
+                    if e != bsqlite.Error.Busy { fail e }
+                    busy += 1
+                    let _ = try db.exec("ROLLBACK")
+                }
+            }
+        }
+        if every > 0 && id % every == 0 {
+            match try db.query("PRAGMA wal_checkpoint(${words[5]})") {
+                .Ok(r) => { if whole(r, 0) != 0 { refused += 1 } }
+                .Err(_) => refused += 1,
+            }
+        }
+        if pause.ns > 0 { std.sys.Clock.sleep(pause) }
+    }
+    let ms = (std.sys.Clock.now() - began) / 1_000_000
+    if words.len() > 6 { std.sys.Fs.write_atomic(words[6], clock)? }
+    times.sort()
+    let n = times.len()
+    std.sys.Stdio.write_out("commits=$n busy=$busy refused=$refused ms=$ms p50_us=${times[n / 2] / 1000} p99_us=${times[n * 99 / 100] / 1000} max_us=${times[n - 1] / 1000}\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    try {
+        run(std.os.args())?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("writer: $path")
+            1
+        }
+        e => {
+            std.sys.Stdio.eprintln("writer: ${bsqlite.error_text(e)}")
+            1
+        }
+    }
+}

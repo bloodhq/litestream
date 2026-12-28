@@ -1,0 +1,18 @@
+/// What a copier has to say while it runs, such as that it waits for the database or the service.
+namespace litestream
+
+pub shareable service Log {
+    fn say(text: str);
+}
+
+/// Writes each message to standard error, after `name: `.
+pub layer PrintLog(name: str): Log needs { std.sys.Stdio } {
+    fn say(text: str) { std.sys.Stdio.eprintln("$name: $text") }
+}
+
+/// Drops the messages.
+pub layer NoLog: Log {
+    fn say(_text: str) {}
+}
+
+fn say(text: str) needs { Log } { Log.say(text) }

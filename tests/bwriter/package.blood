@@ -1,0 +1,7 @@
+/// The `bsqlite` half of the test writers.
+Package {
+    name: "blitewriter"
+    src: "."
+    entry: "blitewriter.main"
+    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }]
+}

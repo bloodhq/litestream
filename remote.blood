@@ -1,0 +1,287 @@
+/// Destinations: a folder, or a bucket on S3 or a service like it, with a queue on disk in front of it.
+// Object names and the time kept with each object are those of Litestream 0.5, so either tool can restore the other's copy.
+namespace litestream
+
+/// Bytes read from an object at a time.
+priv const READ_SIZE: u64 = 8_388_608
+/// The longest wait between two tries to upload, in milliseconds.
+priv const MAX_WAIT: i64 = 30_000
+
+pub enum Place {
+    Folder { dir: str }
+    Bucket { remote: Remote }
+}
+
+/// A path in a bucket.
+pub struct Remote {
+    pub bucket: s3.Bucket
+    /// Without slashes at either end.
+    pub path: str
+}
+
+/// A path in this bucket. Fails without one, because each database needs a path of its own.
+pub fn Remote.new(bucket: s3.Bucket, path: str) -> Remote fails { ltx.Failed } {
+    let parts: Vec<str> = []
+    for p in path.split("/") { if p != "" { parts.push(p.clone()) } }
+    if bucket.name == "" || parts.is_empty() { fail ltx.Failed { message: "give a bucket and a path in it, such as s3://backups/app" } }
+    Remote { bucket: bucket.clone(), path: std.text.join(parts, "/") }
+}
+
+/// Whether the owner gave an `http://` address, which is only for services nearby.
+pub fn Place.is_plain_http(p: Place) -> bool {
+    match p {
+        .Folder(_) => false,
+        .Bucket(remote) => remote.bucket.endpoint.starts_with("http://"),
+    }
+}
+
+pub fn Place.show(p: Place) -> str {
+    match p {
+        .Folder(dir) => "$dir/ltx",
+        .Bucket(remote) => remote.show(),
+    }
+}
+
+fn Remote.show(r: Remote) -> str { "s3://${r.bucket.name}/${r.path}" }
+
+pub fn Place.files(p: Place) -> Vec<Stored> needs { std.sys.Fs, std.sys.Clock, http.Client } fails { std.sys.IoError, ltx.Failed } {
+    match p {
+        .Folder(dir) => list_files(dir)?,
+        .Bucket(remote) => remote.list_patiently()?,
+    }
+}
+
+/// `path/0009/0000000000000001-000000000000002a.ltx`; the level has four hexadecimal digits.
+fn Remote.key(r: Remote, level: u64, min_txid: u64, max_txid: u64) -> str {
+    "${r.path}/000$level/${ltx.file_name(min_txid, max_txid)}"
+}
+
+/// The LTX file a key stands for.
+fn Remote.parse_key(r: Remote, key: str, size: u64) -> Option<Stored> {
+    let start = "${r.path}/000"
+    if !key.starts_with(start) || key.len() < start.len() + 2 || key.byte(start.len() + 1) != '/' { return .None }
+    let digit = key.byte(start.len())
+    if digit < '0' || digit > '9' { return .None }
+    let .Some((min_txid, max_txid)) = ltx.parse_name(key[start.len() + 2..key.len()]) else { return .None }
+    .Some(Stored { level: (digit - '0').to_u64(), min_txid, max_txid, path: key.clone(), size })
+}
+
+fn Remote.list(r: Remote) -> Vec<Stored> needs { std.sys.Clock, http.Client } fails { s3.Failed } {
+    let out: Vec<Stored> = []
+    for x in s3.list(r.bucket, "${r.path}/000")? {
+        if r.parse_key(x.key, x.size) is .Some(f) { out.push(Stored { level: f.level, min_txid: f.min_txid, max_txid: f.max_txid, path: f.path.clone(), size: f.size, uploaded: x.modified }) }
+    }
+    out
+}
+
+/// Whether trying again may help: no answer, too many requests, or a fault in the service.
+fn may_pass(e: s3.Failed) -> bool { e.status == 0 || e.status == 408 || e.status == 429 || e.status >= 500 }
+
+/// Waits before another try, or fails when trying again can't help or the fifth try failed.
+priv fn wait_after(e: s3.Failed, tries: u64, what: str) needs { std.sys.Clock } fails { ltx.Failed } {
+    if !may_pass(e) || tries >= 4 { fail ltx.Failed { message: "$what: ${e.message}" } }
+    pause(500 << tries.to_i64())
+}
+
+priv fn Remote.list_patiently(r: Remote) -> Vec<Stored> needs { std.sys.Clock, http.Client } fails { ltx.Failed } {
+    let tries: u64 = 0
+    loop {
+        match try r.list() {
+            .Ok(files) => return files.clone(),
+            .Err(e) => wait_after(e, tries, r.show())?,
+        }
+        tries += 1
+    }
+}
+
+/// The bytes of an object from `start` up to `end`.
+priv fn Remote.read(r: Remote, f: Stored, start: u64, end: u64) -> Vec<u8> needs { std.sys.Clock, http.Client } fails { ltx.Failed } {
+    let tries: u64 = 0
+    loop {
+        match try s3.get_range(r.bucket, f.path, start, end) {
+            .Ok(data) => return data.clone(),
+            .Err(e) => wait_after(e, tries, f.path)?,
+        }
+        tries += 1
+    }
+}
+
+/// When the file was written, from its header.
+fn Remote.header_time(r: Remote, f: Stored) -> i64 needs { std.sys.Clock, http.Client } fails { ltx.Failed } {
+    ltx.Header.decode(r.read(f, 0, 100)?, f.path)?.time_ms
+}
+
+/// Writes the object to a new file at `to`.
+fn Remote.download(r: Remote, f: Stored, to: str) needs { std.sys.Fs, std.sys.Clock, http.Client } fails { std.sys.IoError, ltx.Failed } {
+    let fd = std.sys.Fs.open(to, .ReadWriteCreateTrunc)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let at: u64 = 0
+    while at < f.size {
+        let end = std.num.min(at + READ_SIZE, f.size)
+        std.sys.Fs.write_all(fd, r.read(f, at, end)?)?
+        at = end
+    }
+}
+
+/// Downloads these files side by side, each to its [[part_file]].
+fn Remote.download_all(r: Remote, files: [Stored], out: str) needs { std.sys.Fs, std.sys.Clock, http.Client, std.tasks.Tasks } fails { ltx.Failed } {
+    let numbers: Vec<u64> = [i for i in 0u64..files.len()]
+    let troubles = std.tasks.par_map(numbers, { i => r.download_or_say(files[i], part_file(out, i)) })
+    for t in troubles { if t != "" { fail ltx.Failed { message: t.clone() } } }
+}
+
+/// Downloads a file and returns what went wrong, or nothing.
+priv fn Remote.download_or_say(r: Remote, f: Stored, to: str) -> str needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    try {
+        r.download(f, to)?
+        ""
+    } catch {
+        ltx.Failed { message } => message,
+        std.sys.IoError { kind, path } => "$path: ${kind.message()}",
+    }
+}
+
+/// A folder name for this destination's queue. Another destination gets another queue.
+fn Remote.queue_name(r: Remote) -> str {
+    let sum = std.crypto.sha256(std.bytes.of_str("${r.bucket.endpoint}\n${r.bucket.name}\n${r.path}"))
+    "s3-${std.enc.hex_str(sum[0..8])}"
+}
+
+/// The newest file in the bucket. Waits for the service to answer, unless `once`, or `stop` is set.
+fn Remote.newest_there(r: Remote, once: bool, stop: std.sync.Atomic<bool>) -> Option<Stored> needs { std.sys.Clock, Log, http.Client } fails { ltx.Failed } {
+    let waiting = false
+    loop {
+        match try r.list() {
+            .Ok(files) => {
+                let newest: Option<Stored> = .None
+                for f in files { if f.max_txid > newest_sent(newest) { newest = .Some(f.clone()) } }
+                return newest
+            }
+            .Err(e) => {
+                if once || stop.load(.Acquire) || !may_pass(e) { fail ltx.Failed { message: "${r.show()}: ${e.message}" } }
+                if !waiting { say("waiting for ${r.show()}: ${e.message}") }
+                waiting = true
+            }
+        }
+        for _ in 0u64..20 {
+            if stop.load(.Acquire) { break }
+            pause(100)
+        }
+    }
+}
+
+fn newest_sent(newest: Option<Stored>) -> u64 { if newest is .Some(f) { f.max_txid } else { 0 } }
+
+/// Makes the queue and the bucket agree, and returns the highest transaction id either has. The queue always keeps the
+/// last file that was uploaded. When that is not the newest file in the bucket, the queue cannot continue what is there:
+/// it is emptied, and the copier starts with a full copy.
+fn settle(queue: str, r: Remote, there: Option<Stored>) -> u64 needs { std.sys.Fs, std.sys.Clock, Log, http.Client } fails { std.sys.IoError, ltx.Failed } {
+    let here = list_files(queue)?
+    let last = newest_sent(there)
+    if here.is_empty() { return last }
+    let fits = match there {
+        .Some(newest) => {
+            let same = false
+            for f in here {
+                if f.level == newest.level && f.min_txid == newest.min_txid && f.max_txid == newest.max_txid {
+                    let sum = r.read(newest, newest.size - 8, newest.size)?
+                    same = std.bytes.load_u64_be(sum, 0) == ltx.read_file_sum(f.path)?
+                }
+            }
+            same
+        }
+        .None => {
+            here.sort_by { a, b => a.max_txid.cmp(b.max_txid) }
+            here[0].level == SNAPSHOT_LEVEL
+        }
+    }
+    let highest = last
+    for f in here { highest = std.num.max(highest, f.max_txid) }
+    if !fits {
+        say("${r.show()} is not what this copier left there; starting with a full copy")
+        for f in here { std.sys.Fs.remove_os(std.path.OsPath.from_str(f.path))? }
+    }
+    highest
+}
+
+/// Uploads files from the queue in order, until `ended` is set and nothing is left, or the task is cancelled. With `once`, and after `ended`, it
+/// gives up after five failures in a row. Returns how many files are left.
+fn upload_queue(queue: str, r: Remote, sent: u64, ended: std.sync.Atomic<bool>, once: bool) -> u64 needs { std.sys.Fs, std.sys.Clock, Log, http.Client, std.tasks.Tasks } {
+    scope { upload_until(queue, r, sent, ended, std.tasks.scope_token(), once) }
+}
+
+priv fn upload_until(queue: str, r: Remote, sent: u64, ended: std.sync.Atomic<bool>, stop: std.tasks.CancelToken, once: bool) -> u64 needs { std.sys.Fs, std.sys.Clock, Log, http.Client, std.tasks.Tasks } {
+    let last = sent
+    let wait: i64 = 0
+    let said = ""
+    let failures: u64 = 0
+    let hurried = false
+    while !stop.is_cancelled() {
+        // Read before the queue, so that a file written just before the end is seen.
+        let ending = ended.load(.Acquire)
+        if ending && !hurried {
+            hurried = true
+            failures = 0
+            wait = 0
+        }
+        let files = list_files(queue) catch {
+            std.sys.IoError { kind, path } => {
+                say("$path: ${kind.message()}")
+                if ending { return 1 }
+                pause(1_000)
+                continue
+            }
+        }
+        files.sort_by { a, b => a.max_txid.cmp(b.max_txid) }
+        let waiting: u64 = 0
+        for f in files { if f.max_txid > last { waiting += 1 } }
+        if waiting == 0 {
+            if ending { return 0 }
+            pause(50)
+            continue
+        }
+        for f in files {
+            if f.max_txid <= last { continue }
+            let trouble = r.upload(f)
+            if trouble == "" {
+                // The newest uploaded file stays; the next start compares it with the bucket.
+                for old in files { if old.max_txid < f.max_txid { let _ = try std.sys.Fs.remove_os(std.path.OsPath.from_str(old.path)) } }
+                last = f.max_txid
+                if said != "" { say("uploading again") }
+                wait = 0
+                said = ""
+                failures = 0
+                continue
+            }
+            failures += 1
+            if (once || ending) && failures >= 5 { return waiting }
+            if trouble != said { say("$waiting files wait to be uploaded: $trouble") }
+            said = trouble
+            wait = if wait == 0 { 500 } else { std.num.min(wait * 2, MAX_WAIT) }
+            let waited: i64 = 0
+            while waited < wait && !stop.is_cancelled() && ended.load(.Acquire) == ending {
+                pause(100)
+                waited += 100
+            }
+            break
+        }
+    }
+    0
+}
+
+/// Uploads one file. Returns what went wrong, or nothing. Doing it twice leaves the same object.
+fn Remote.upload(r: Remote, f: Stored) -> str needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let key = r.key(f.level, f.min_txid, f.max_txid)
+    try {
+        let time = std.time.format_rfc3339(std.time.Timestamp { ns: file_time(f.path)? * 1_000_000 })
+        let b = r.bucket.clone()
+        // A service takes 10,000 parts.
+        b.part_size = std.num.max(b.part_size, std.sys.Fs.stat(f.path)?.len / 9_000)
+        s3.put_file(b, key, f.path, s3.PutOptions { metadata: [("litestream-timestamp", time)] })?
+        ""
+    } catch {
+        s3.Failed { message, .. } => "$key: $message",
+        ltx.Failed { message } => message,
+        std.sys.IoError { kind, path } => "$path: ${kind.message()}",
+    }
+}

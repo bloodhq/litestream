@@ -1,0 +1,173 @@
+/// SQLite's write-ahead log and the index beside it, read from outside the writing program.
+namespace litestream
+
+pub const WAL_HEADER: u64 = 32
+pub const FRAME_HEADER: u64 = 24
+priv const INDEX_VERSION: u32 = 3_007_000
+
+/// A sample of the `-shm` header. `frames` is the last committed frame.
+@derive(Copy, Eq, Show)
+pub struct Index {
+    /// Goes up by one with each commit. `bsqlite` also adds one when the log starts over.
+    pub change: u32
+    pub page_size: u64
+    pub frames: u64
+    /// Database size in pages at that frame.
+    pub pages: u64
+    pub sum: Sum
+    pub salt1: u32
+    pub salt2: u32
+    /// Frames a checkpoint has already moved to the main file.
+    pub backfilled: u64
+    /// Frames a running checkpoint has set out to move; more than `backfilled` while it runs.
+    pub attempted: u64
+}
+
+/// The running checksum stored in every WAL frame.
+@derive(Copy, Eq, Show)
+pub struct Sum {
+    pub a: u32 = 0
+    pub b: u32 = 0
+}
+
+/// Adds `data` to a WAL checksum, reading words in the byte order the log declares.
+@overflow(wrap)
+pub fn Sum.add(s: Sum, data: [u8], big: bool) -> Sum {
+    let a: u32 = s.a
+    let b: u32 = s.b
+    let at: u64 = 0
+    let n: u64 = data.len()
+    if big {
+        while at + 8 <= n {
+            a += std.bytes.load_u32_be(data, at) + b
+            b += std.bytes.load_u32_be(data, at + 4) + a
+            at += 8
+        }
+    } else {
+        while at + 8 <= n {
+            a += std.bytes.load_u32_le(data, at) + b
+            b += std.bytes.load_u32_le(data, at + 4) + a
+            at += 8
+        }
+    }
+    Sum { a, b }
+}
+
+/// Decodes the first 132 bytes of a `-shm` file. `.None` while a writer is replacing the header,
+/// or when it holds no valid index.
+pub fn Index.decode(b: [u8]) -> Option<Index> {
+    if b.len() < 132 || !b[0..48].eq(b[48..96]) { return .None }
+    if std.bytes.load_u32_le(b, 0) != INDEX_VERSION || b[12] != 1 { return .None }
+    let sum = Sum {}.add(b[0..40], false)
+    if sum.a != std.bytes.load_u32_le(b, 40) || sum.b != std.bytes.load_u32_le(b, 44) { return .None }
+    let size = std.bytes.load_u16_le(b, 14).to_u64()
+    .Some(Index {
+        change: std.bytes.load_u32_le(b, 8),
+        page_size: if size == 1 { 65_536 } else { size },
+        frames: std.bytes.load_u32_le(b, 16).to_u64(),
+        pages: std.bytes.load_u32_le(b, 20).to_u64(),
+        sum: Sum { a: std.bytes.load_u32_le(b, 24), b: std.bytes.load_u32_le(b, 28) },
+        salt1: std.bytes.load_u32_be(b, 32),
+        salt2: std.bytes.load_u32_be(b, 36),
+        backfilled: std.bytes.load_u32_le(b, 96).to_u64(),
+        attempted: std.bytes.load_u32_le(b, 128).to_u64(),
+    })
+}
+
+/// The header at the start of a `-wal` file.
+@derive(Copy, Eq, Show)
+pub struct WalHeader {
+    /// Checksums read big-endian words.
+    pub big: bool
+    pub page_size: u64
+    pub salt1: u32
+    pub salt2: u32
+    pub sum: Sum
+}
+
+pub fn read_wal_header(fd: std.os.Fd) -> Option<WalHeader> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(WAL_HEADER)
+    if std.sys.Fs.read_at(fd, 0, WAL_HEADER, mut b)? < WAL_HEADER { return .None }
+    let magic = std.bytes.load_u32_be(b, 0)
+    if magic != 0x377f_0682 && magic != 0x377f_0683 { return .None }
+    let big = magic == 0x377f_0683
+    let sum = Sum {}.add(b.view_range(0, 24), big)
+    if sum.a != std.bytes.load_u32_be(b, 24) || sum.b != std.bytes.load_u32_be(b, 28) { return .None }
+    .Some(WalHeader {
+        big, sum,
+        page_size: std.bytes.load_u32_be(b, 8).to_u64(),
+        salt1: std.bytes.load_u32_be(b, 16),
+        salt2: std.bytes.load_u32_be(b, 20),
+    })
+}
+
+pub fn frame_at(frame: u64, page_size: u64) -> u64 { WAL_HEADER + (frame - 1) * (page_size + FRAME_HEADER) }
+
+/// The checksum stored in `frame`, or the header's for frame 0.
+pub fn sum_at(fd: std.os.Fd, head: WalHeader, frame: u64) -> Option<Sum> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if frame == 0 { return .Some(head.sum) }
+    let b = std.bytes.Bytes.with_capacity(FRAME_HEADER)
+    if std.sys.Fs.read_at(fd, frame_at(frame, head.page_size), FRAME_HEADER, mut b)? < FRAME_HEADER { return .None }
+    if std.bytes.load_u32_be(b, 8) != head.salt1 || std.bytes.load_u32_be(b, 12) != head.salt2 { return .None }
+    .Some(Sum { a: std.bytes.load_u32_be(b, 16), b: std.bytes.load_u32_be(b, 20) })
+}
+
+/// The newest content of each page in a run of WAL frames, held in memory.
+pub struct Changes {
+    pub slots: Map<u32, u64>
+    pub data: std.bytes.Bytes
+    /// Commits seen in the run.
+    pub commits: u64
+}
+
+pub fn Changes.new() -> Changes { Changes { slots: Map.new(), data: std.bytes.Bytes.new(), commits: 0 } }
+
+pub fn Changes.clear(mut c: Changes) {
+    c.slots.clear()
+    // Give a very large transaction's memory back.
+    if c.data.len() > 67_108_864 { c.data = std.bytes.Bytes.new() } else { c.data.clear() }
+    c.commits = 0
+}
+
+/// Reads frames `from + 1` to `to` into `c`, checking each one's salts and checksum, and returns
+/// the last checksum. `.None` means the frames are not the ones the index describes.
+pub fn Changes.read(mut c: Changes, fd: std.os.Fd, head: WalHeader, r#from: u64, to: u64, start: Sum) -> Option<Sum> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = head.page_size
+    let step = size + FRAME_HEADER
+    let batch = std.num.max(1_048_576 / step, 1)
+    let buf = std.bytes.Bytes.new()
+    let sum = start
+    let done: u64 = r#from
+    while done < to {
+        let n = std.num.min(batch, to - done)
+        buf.clear()
+        if std.sys.Fs.read_at(fd, frame_at(done + 1, size), n * step, mut buf)? < n * step { return .None }
+        for i in 0..n {
+            let f = buf.view_range(i * step, (i + 1) * step)
+            if std.bytes.load_u32_be(f, 8) != head.salt1 || std.bytes.load_u32_be(f, 12) != head.salt2 { return .None }
+            sum = sum.add(f[0..8], head.big).add(f[24..], head.big)
+            if sum.a != std.bytes.load_u32_be(f, 16) || sum.b != std.bytes.load_u32_be(f, 20) { return .None }
+            if std.bytes.load_u32_be(f, 4) != 0 { c.commits += 1 }
+            let pgno = std.bytes.load_u32_be(f, 0)
+            match c.slots.lookup(pgno) {
+                .Some(at) => {
+                    let slot = c.data.slice_mut(at, at + size)
+                    slot.copy_from(f[24..])
+                },
+                .None => {
+                    c.slots.insert(pgno, c.data.len())
+                    c.data.push_bytes(f[24..])
+                },
+            }
+        }
+        done += n
+    }
+    .Some(sum)
+}
+
+/// The pages in `c`, in ascending order.
+pub fn Changes.pages(c: Changes) -> Vec<u32> {
+    let v: Vec<u32> = [p for p in c.slots.keys_view()]
+    v.sort()
+    v
+}
