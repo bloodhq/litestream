@@ -11,7 +11,16 @@ The package comes with a command, `blitestream`.
 ## Use the package
 
 ```blood
-Dep { name: "litestream", source: .Git { url: "https://github.com/benallfree/blood-litestream.git", rev: "COMMIT" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+deps: [
+    Dep {
+        name: "litestream"
+        source: .Git {
+            url: "https://github.com/benallfree/blood-litestream.git"
+            rev: "COMMIT"
+        }
+        caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    }
+]
 ```
 
 [tests/consumer](tests/consumer) is a whole program, with the other `deps` and `grants` that `package.blood` needs.
@@ -19,7 +28,9 @@ Dep { name: "litestream", source: .Git { url: "https://github.com/benallfree/blo
 ```blood
 let to: litestream.Place = .Folder("/backups/app")
 let stop = std.sync.Atomic.new(false)
-litestream.replicate("app.db", to, litestream.Options { interval_ms: 1_000 }, stop)?
+let options = litestream.Options { interval_ms: 1_000 }
+
+litestream.replicate("app.db", to, options, stop)?
 ```
 
 `replicate` runs until another task sets `stop`. It then copies what was committed before that and returns, or fails with
