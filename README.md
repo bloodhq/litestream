@@ -8,7 +8,35 @@ format and layout of Litestream 0.5, and either tool can restore the other's cop
 It is made for databases written by Blood's `bsqlite` package and also follows ones written by C SQLite. It needs Blood 0.0.25.
 The package comes with a command, `blitestream`.
 
-## Use the package
+## Install
+
+Blood asks you to approve what the package's own dependencies may use. Add this to your `package.blood` first:
+
+```blood
+grants: [
+    Grant { via: ["litestream", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+    Grant { via: ["litestream", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Grant { via: ["litestream", "ltx"], caps: [.Fs] }
+    Grant { via: ["litestream", "s3"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Grant { via: ["litestream", "http", "schedule"], caps: [.Clock] }
+    Grant { via: ["litestream", "http", "tls"], caps: [.Fs] }
+    Grant { via: ["litestream", "http", "tls.io"], caps: [.Fs, .Net] }
+]
+```
+
+Then install it from the command line or by hand.
+
+### Command line
+
+```bash
+blood pkg add github:benallfree/blood-litestream@v0.1.0 --name litestream --caps Clock,Fs,Net,Process,Random,Scheduler,Stdio
+```
+
+This adds the package to `package.blood` and records the exact commit in `package.lock`.
+
+### By hand
+
+Add this to `package.blood`, next to the `grants`:
 
 ```blood
 deps: [
@@ -16,14 +44,21 @@ deps: [
         name: "litestream"
         source: .Git {
             url: "https://github.com/benallfree/blood-litestream.git"
-            rev: "COMMIT"
+            tag: "v0.1.0"
         }
         caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     }
 ]
 ```
 
-[tests/consumer](tests/consumer) is a whole program, with the other `deps` and `grants` that `package.blood` needs.
+Then run `blood pkg lock`.
+
+## Use
+
+### The package
+
+[tests/consumer](tests/consumer) is a whole program. Its [package.blood](tests/consumer/package.blood) has the `deps` and `grants` for a program that also uses
+`bsqlite`, `ltx`, `s3` and `http` itself.
 
 ```blood
 let to: litestream.Place = .Folder("/backups/app")
@@ -52,7 +87,7 @@ The copier can run in the program that writes the database if that program uses 
 opens the same database with C SQLite: on Unix, closing a file drops the locks that SQLite holds on it in that process, which
 can damage the database. Run `blitestream` as a separate process there.
 
-## Use the command
+### The command
 
 ```sh
 blood build blitestream.main -o blitestream
@@ -67,7 +102,7 @@ blitestream restore /backups/app -o restored.db --timestamp 2026-12-28T09:30:00Z
 It writes one file per second while there are changes; `--interval-ms` sets another interval. When it starts again it
 continues from where it was, or writes a full copy if the database's log no longer reaches back that far.
 
-### Copying to S3
+#### Copying to S3
 
 Use `s3://BUCKET/PATH` in place of a folder. Each database needs a path of its own.
 
