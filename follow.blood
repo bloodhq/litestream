@@ -787,7 +787,7 @@ priv fn Follower.follow(mut f: Follower, a: Attached, o: Options, stop: std.sync
         if f.hold != Hold.Zero && x.change != seen {
             let commits = x.change.wrapping_sub(seen).to_u64()
             let added = if x.frames > seen_frames { x.frames - seen_frames } else { x.frames }
-            let pace = Pace { gap: (now - seen_at) / commits, frames: added / commits }
+            let pace = Pace { gap: std.num.min((now - seen_at) / commits, 1_000_000_000), frames: added / commits }
             if pace.until_full(x.frames, f.usual) < 6_000_000 {
                 if f.await_restart(a, pace)? is .Lost { return true }
                 seen = f.copied.change
