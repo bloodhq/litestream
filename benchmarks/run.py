@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Compares Blitestream with Litestream and writes results.csv. Takes about 10 minutes, or longer on a busy disk.
-usage: python3 benchmarks/run.py [TEST ...]    Needs what the tests need, and litestream 0.5 on the PATH.
+usage: python3 benchmarks/run.py [--rounds N] [--alone] [TEST ...]    Needs what the tests need, and litestream 0.5 on the PATH.
 
 Every run is added to out/bench.jsonl, and results.csv is made from that file; delete it to start over. TEST is a name from
-WRITERS, "idle" or "big". Without one, all run.
+WRITERS, "idle", "big" (215 MB) or "huge" (3 GB, needs 20 GB of disk). Without one, all but "huge" run. --rounds sets the
+rounds of every test but "huge", which has 5. --alone runs one test at a time instead of two.
 
 Both tools copy to a folder with their default settings. They take turns in every round, so that other load on the machine
 affects both alike, and each ratio is the median of the ratios within the rounds."""
-import collections, concurrent.futures, csv, json, os, random, re, shutil, sqlite3, statistics, subprocess, sys, tempfile, time
+import argparse, collections, concurrent.futures, csv, filecmp, json, os, random, re, shutil, sqlite3, statistics, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -15,7 +16,6 @@ OUT = f"{ROOT}/out"
 WORK = os.environ.get("BLITESTREAM_TEST_DIR", OUT)
 SQLITE = "/usr/bin/sqlite3"
 TOOLS = ("blitestream", "litestream")
-ROUNDS = 7
 RUNS = f"{OUT}/bench.jsonl"
 WRITERS = {  # name: program, commits, microseconds between commits
     "bsqlite, no pause": ("bwriter", 1500, 0),
@@ -26,7 +26,7 @@ WRITERS = {  # name: program, commits, microseconds between commits
 
 
 def save(test, tool, n, **values):
-    with open(RUNS, "a") as f: f.write(json.dumps(dict(test=test, tool=tool, round=n, started=STARTED, **values)) + "\n")
+    with open(RUNS, "a") as f: f.write(json.dumps(dict(test=test, tool=tool, round=n, started=STARTED, load=os.getloadavg()[0], **values)) + "\n")
     print(f"{time.strftime('%T')} {test}, round {n + 1}, {tool}: " + ", ".join(f"{k} {v:.4g}" for k, v in values.items()), flush=True)
 
 
@@ -83,12 +83,19 @@ def delay(folder, times):
     return statistics.median(waits)
 
 
+def settle():
+    """Lets the disk finish what earlier runs wrote."""
+    os.sync()
+    time.sleep(1)
+
+
 def live(test):
     writer, commits, pause = WRITERS[test]
-    for n in range(ROUNDS):
+    for n in range(ASKED.rounds or 7):
         order = ["no copier", *TOOLS]
         for tool in order[n % 3:] + order[:n % 3]:
             folder = fresh()
+            settle()
             p = None if tool == "no copier" else start(tool, folder)
             if p: time.sleep(1.5)
             timed = test == "bsqlite, 4 ms pause"
@@ -110,7 +117,7 @@ def idle():
         text = subprocess.run(["ps", "-o", "time=", "-p", str(p.pid)], capture_output=True, text=True, check=True).stdout.strip()
         return sum(float(x) * 60 ** i for i, x in enumerate(reversed(text.split(":"))))
     started = []
-    for n in range(3):
+    for n in range(min(ASKED.rounds or 3, 6)):
         for tool in TOOLS:
             folder = fresh()
             c = sqlite3.connect(f"{folder}/a.db")
@@ -127,27 +134,28 @@ def idle():
         shutil.rmtree(folder)
 
 
-def big():
+def big(count=220_000, rounds=None, size=""):
     base, rng = fresh(), random.Random(7)
     words = [f"{rng.getrandbits(40):x}" for _ in range(5000)]
     c = sqlite3.connect(f"{base}/a.db")
     c.execute("CREATE TABLE big(id INTEGER PRIMARY KEY, a TEXT, b BLOB)")
-    c.executemany("INSERT INTO big(a, b) VALUES(?, ?)", ((" ".join(rng.choices(words, k=40)), rng.randbytes(400)) for _ in range(220_000)))
+    c.executemany("INSERT INTO big(a, b) VALUES(?, ?)", ((" ".join(rng.choices(words, k=40)), rng.randbytes(400)) for _ in range(count)))
     c.commit()
     c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     c.close()
     copied = None
-    for n in range(5):
+    for n in range(rounds or ASKED.rounds or 5):
         for tool in TOOLS[::-1] if n % 2 else TOOLS:
             folder = tempfile.mkdtemp(prefix="bench.", dir=WORK)
             shutil.copy(f"{base}/a.db", f"{folder}/a.db")
+            settle()
             began = time.time()
             p = start(tool, folder, once=True)
             use = finish(p, folder)
             seconds = time.time() - began
             own = [f"{folder}/{x}" for x in os.listdir(folder) if x.endswith(("-blitestream", "-litestream")) and x.startswith((".", "a"))]
             disk = sum(os.path.getsize(f"{a}/{f}") for x in own for a, _, fs in os.walk(x) for f in fs)
-            save("First full copy", tool, n, seconds=seconds, disk_mb=disk / 1048576, **use)
+            save("First full copy" + size, tool, n, seconds=seconds, disk_mb=disk / 1048576, **use)
             if tool == "blitestream" or copied:
                 shutil.rmtree(folder)
                 continue
@@ -156,20 +164,21 @@ def big():
             time.sleep(3)
             c = sqlite3.connect(f"{folder}/a.db", timeout=10)
             for _ in range(25):
-                c.executemany("UPDATE big SET b = ? WHERE id = ?", [(rng.randbytes(400), rng.randrange(1, 220_000)) for _ in range(200)])
+                c.executemany("UPDATE big SET b = ? WHERE id = ?", [(rng.randbytes(400), rng.randrange(1, count)) for _ in range(200)])
                 c.commit()
                 time.sleep(1)
             time.sleep(3)
             finish(p, folder, kill=True)
             c.close()
-    for n in range(5):
+    for n in range(rounds or ASKED.rounds or 5):
         for tool in TOOLS[::-1] if n % 2 else TOOLS:
             to = f"{copied}/{tool}.db"
             args = [f"{OUT}/blitestream", "restore", f"{copied}/copy", "-o", to] if tool == "blitestream" else ["litestream", "restore", "-o", to, f"file://{copied}/copy"]
+            settle()
             began = time.time()
             use = finish(spawn(args, copied), copied)
-            save("Restore", tool, n, seconds=time.time() - began, **use)
-        assert open(f"{copied}/blitestream.db", "rb").read() == open(f"{copied}/litestream.db", "rb").read(), "the restored files differ"
+            save("Restore" + size, tool, n, seconds=time.time() - began, **use)
+        assert filecmp.cmp(f"{copied}/blitestream.db", f"{copied}/litestream.db", shallow=False), "the restored files differ"
         for tool in TOOLS: os.remove(f"{copied}/{tool}.db")
     shutil.rmtree(copied)
     shutil.rmtree(base)
@@ -182,7 +191,7 @@ def write_results():
     # A round that was cut short is left out.
     by = {k: v for k, v in by.items() if len(v) == (3 if k[0] in WRITERS else 2)}
     table = []
-    for test in [t for t in (*WRITERS, "Idle database", "First full copy", "Restore") if any(k[0] == t for k in by)]:
+    for test in [t for t in (*WRITERS, "Idle database", "First full copy", "Restore", "First full copy, 3 GB", "Restore, 3 GB") if any(k[0] == t for k in by)]:
         rounds = [v for (t, _), v in by.items() if t == test]
         for measure in ("cpu_s", "peak_mb", "seconds", "disk_mb", "delay_ms", "rate"):
             if measure not in rounds[0]["blitestream"]: continue
@@ -200,10 +209,15 @@ def write_results():
 
 
 STARTED = int(time.time())
-tests = sys.argv[1:] or ["idle", "big", *WRITERS]
+options = argparse.ArgumentParser()
+options.add_argument("--rounds", type=int)
+options.add_argument("--alone", action="store_true")
+options.add_argument("tests", nargs="*")
+ASKED = options.parse_args()
+tests = ASKED.tests or ["idle", "big", *WRITERS]
 print(f"load average {os.getloadavg()[0]:.0f} on {os.cpu_count()} cores", flush=True)
 # Two at a time: the tests of a writer that pauses mostly wait.
-with concurrent.futures.ThreadPoolExecutor(2) as pool:
-    for done in [pool.submit({"idle": idle, "big": big}.get(t) or (lambda t=t: live(t))) for t in tests]: done.result()
+with concurrent.futures.ThreadPoolExecutor(1 if ASKED.alone else 2) as pool:
+    for done in [pool.submit({"idle": idle, "big": big, "huge": lambda: big(3_100_000, 5, ", 3 GB")}.get(t) or (lambda t=t: live(t))) for t in tests]: done.result()
 write_results()
 print(f"load average {os.getloadavg()[0]:.0f}; wrote results.csv")
