@@ -112,21 +112,135 @@ pub fn sum_at(fd: std.os.Fd, head: WalHeader, frame: u64) -> Option<Sum> needs {
     .Some(Sum { a: std.bytes.load_u32_be(b, 16), b: std.bytes.load_u32_be(b, 20) })
 }
 
-/// The newest content of each page in a run of WAL frames, held in memory.
+/// How much page data is held in memory. A multiple of every page size.
+priv const KEPT: u64 = 4_194_304
+/// Page data on its way to the file is written in pieces of about this size.
+priv const SPILL_BUFFER: u64 = 1_048_576
+
+/// The newest content of each page in a run of WAL frames. The first `KEPT` bytes are held in memory and the rest in a
+/// file, so that a very large transaction needs little memory.
 pub struct Changes {
+    /// Where the content of each page begins, counted over `kept`, the file and `tail`.
     pub slots: Map<u32, u64>
-    pub data: std.bytes.Bytes
     /// Commits seen in the run.
-    pub commits: u64
+    pub commits: u64 = 0
+    priv kept: std.bytes.Bytes
+    /// The file for the rest. It exists only while it is needed.
+    priv path: str
+    /// Bytes in the file, and those after them that are not written yet.
+    priv spilled: u64 = 0
+    priv tail: std.bytes.Bytes
 }
 
-pub fn Changes.new() -> Changes { Changes { slots: Map.new(), data: std.bytes.Bytes.new(), commits: 0 } }
+/// No changes. `path` is a file that nothing else uses.
+pub fn Changes.new(path: str) -> Changes {
+    Changes { slots: Map.new(), kept: std.bytes.Bytes.new(), path: path.clone(), tail: std.bytes.Bytes.new() }
+}
 
-pub fn Changes.clear(mut c: Changes) {
+/// Bytes of page data waiting.
+pub fn Changes.len(c: Changes) -> u64 { c.kept.len() + c.spilled + c.tail.len() }
+
+pub fn Changes.clear(mut c: Changes) needs { std.sys.Fs } {
     c.slots.clear()
-    // Give a very large transaction's memory back.
-    if c.data.len() > 67_108_864 { c.data = std.bytes.Bytes.new() } else { c.data.clear() }
     c.commits = 0
+    c.kept.clear()
+    // The tail is larger only after the file could not be written.
+    if c.tail.len() > 2 * SPILL_BUFFER { c.tail = std.bytes.Bytes.new() } else { c.tail.clear() }
+    if c.spilled > 0 {
+        c.spilled = 0
+        // One that cannot be removed is emptied before it is used again.
+        let _ = try remove_file(c.path)
+    }
+}
+
+/// Writes the tail to the file. If that fails, as on a full disk, the tail stays in memory and keeps growing.
+priv fn Changes.spill(mut c: Changes) needs { std.sys.Fs } {
+    let done = try write_tail(c.path, c.spilled, c.tail)
+    if done is .Ok(_) {
+        c.spilled += c.tail.len()
+        c.tail.clear()
+    }
+}
+
+priv fn write_tail(path: str, at: u64, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, if at == 0 { .ReadWriteCreateTrunc } else { .ReadWrite })?
+    defer std.sys.Fs.close_quiet(move fd)
+    let done: u64 = 0
+    while done < data.len() { done += std.sys.Fs.write_at(fd, at + done, data[done..data.len()])? }
+}
+
+/// Records `page` as the newest content of `pgno`. Content in the file is not overwritten but given up, so the file can
+/// become as large as the run of frames.
+priv fn Changes.put(mut c: Changes, pgno: u32, page: [u8]) needs { std.sys.Fs } {
+    let size = page.len()
+    let in_file = c.kept.len() + c.spilled
+    if c.slots.lookup(pgno) is .Some(at) {
+        if at < c.kept.len() {
+            let slot = c.kept.slice_mut(at, at + size)
+            slot.copy_from(page)
+            return
+        }
+        if at >= in_file {
+            let slot = c.tail.slice_mut(at - in_file, at - in_file + size)
+            slot.copy_from(page)
+            return
+        }
+    }
+    c.slots.insert(pgno, c.len())
+    if c.len() + size <= KEPT {
+        c.kept.push_bytes(page)
+        return
+    }
+    c.tail.push_bytes(page)
+    // After a failure this tries again once per buffer, not once per page.
+    if c.tail.len() % SPILL_BUFFER < size { c.spill() }
+}
+
+/// Reads pages back from [[Changes]].
+pub linear struct Reader {
+    priv file: Option<std.os.Fd>
+    /// Part of the file, and where it begins there.
+    priv buf: std.bytes.Bytes
+    priv at: u64
+    /// The page read last.
+    pub page: std.bytes.Bytes
+}
+
+/// Nothing may be added to `c` until the reader is closed.
+pub fn Changes.reader(c: Changes) -> Reader needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file: Option<std.os.Fd> = if c.spilled > 0 { .Some(std.sys.Fs.open(c.path, .Read)?) } else { .None }
+    Reader { file: move file, buf: std.bytes.Bytes.new(), at: 0, page: std.bytes.Bytes.new() }
+}
+
+pub fn Reader.close(move r: Reader) needs { std.sys.Fs } {
+    let Reader { file, .. } = move r
+    match move file {
+        .Some(fd) => std.sys.Fs.close_quiet(move fd),
+        .None => (),
+    }
+}
+
+/// Reads the page of `size` bytes that begins at `at`, a value of `c.slots`, into `r.page`.
+pub fn Reader.load(mut r: Reader, c: Changes, at: u64, size: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    r.page.clear()
+    if at < c.kept.len() {
+        r.page.push_bytes(c.kept.view_range(at, at + size))
+        return
+    }
+    let from = at - c.kept.len()
+    if from >= c.spilled {
+        r.page.push_bytes(c.tail.view_range(from - c.spilled, from - c.spilled + size))
+        return
+    }
+    if from < r.at || from + size > r.at + r.buf.len() {
+        // Read ahead only when the pages are in the order in which they were written.
+        let want = if from == r.at + r.buf.len() { std.num.min(SPILL_BUFFER, c.spilled - from) } else { size }
+        r.buf.clear()
+        r.at = from
+        if r.file is .Some(fd) { let _ = std.sys.Fs.read_at(fd, from, want, mut r.buf)? }
+        if r.buf.len() < size { fail std.sys.IoError { kind: .UnexpectedEof, path: c.path.clone() } }
+    }
+    r.page.push_bytes(r.buf.view_range(from - r.at, from - r.at + size))
 }
 
 /// Reads frames `from + 1` to `to` into `c`, checking each one's salts and checksum, and returns
@@ -149,16 +263,7 @@ pub fn Changes.read(mut c: Changes, fd: std.os.Fd, head: WalHeader, r#from: u64,
             if sum.a != std.bytes.load_u32_be(f, 16) || sum.b != std.bytes.load_u32_be(f, 20) { return .None }
             if std.bytes.load_u32_be(f, 4) != 0 { c.commits += 1 }
             let pgno = std.bytes.load_u32_be(f, 0)
-            match c.slots.lookup(pgno) {
-                .Some(at) => {
-                    let slot = c.data.slice_mut(at, at + size)
-                    slot.copy_from(f[24..])
-                },
-                .None => {
-                    c.slots.insert(pgno, c.data.len())
-                    c.data.push_bytes(f[24..])
-                },
-            }
+            c.put(pgno, f[24..])
         }
         done += n
     }
@@ -170,4 +275,41 @@ pub fn Changes.pages(c: Changes) -> Vec<u32> {
     let v: Vec<u32> = [p for p in c.slots.keys_view()]
     v.sort()
     v
+}
+
+priv fn content(pgno: u64, version: u64) -> Vec<u8> { Vec.filled(4_096, ((pgno * 31 + version) % 251).to_u8()) }
+
+/// Puts 3,000 pages, then newer content for every seventh, and reads all of them back in order and out of order.
+priv fn put_and_read(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let c = Changes.new(path)
+    let size: u64 = 4_096
+    for p in 1u64..=3_000 { c.put(p.to_u32(), content(p, 0)) }
+    for p in 1u64..=3_000 { if p % 7 == 0 { c.put(p.to_u32(), content(p, 1)) } }
+    let r = c.reader()?
+    defer Reader.close(move r)
+    let wrong: u64 = 0
+    for i in 0u64..6_000 {
+        let p = if i < 3_000 { i + 1 } else { (i * 1_009) % 3_000 + 1 }
+        let .Some(at) = c.slots.lookup(p.to_u32()) else { return std.u64.MAX }
+        r.load(c, at, size)?
+        let want = content(p, if p % 7 == 0 { 1 } else { 0 })
+        let got: [u8] = r.page
+        if got != want.view_of() { wrong += 1 }
+    }
+    let spilled = c.spilled
+    c.clear()
+    if c.len() != 0 || std.sys.Fs.exists(path)? { return std.u64.MAX }
+    if wrong > 0 { wrong } else if spilled > 0 { 0 } else { std.u64.MAX - 1 }
+}
+
+test "waiting pages past the memory limit go to a file and come back" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new_in("/tmp", "changes")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        assert put_and_read(dir.join("waiting")?)? == 0
+    }
+}
+
+test "waiting pages stay in memory when the file cannot be written" {
+    provide { std.sys.Host } { assert put_and_read("/nowhere/at/all/waiting")? == std.u64.MAX - 1 }
 }
