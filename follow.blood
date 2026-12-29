@@ -51,7 +51,7 @@ pub struct Follower {
     pub copy_after: i64 = 0
     /// When the last file was written.
     pub written: u64 = 0
-    /// The shortest log that was checkpointed so far, or SQLite's default.
+    /// About how many frames the log has when the writing program checkpoints it. SQLite's default to begin with.
     pub usual: u64 = 1_000
 }
 
@@ -487,10 +487,25 @@ priv fn Follower.enter_zero(mut f: Follower, a: Attached, slot: u64) needs { std
     }
 }
 
-/// Looks closely for the moment when everything is copied and checkpointed, and moves to slot 0 then. A checkpoint
-/// holds slot 0 alone while it moves pages, so this tries for the slot without sleeping until the checkpoint ends.
-priv fn Follower.await_restart(mut f: Follower, a: Attached) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+/// How fast the writing program is going, between two looks at the log.
+@derive(Copy)
+priv struct Pace {
+    /// Nanoseconds and frames of an average commit.
+    gap: u64
+    frames: u64
+}
+
+/// Nanoseconds until the log holds `usual` frames at this pace.
+priv fn Pace.until_full(p: Pace, frames: u64, usual: u64) -> u64 {
+    if frames >= usual { return 0 }
+    (usual - frames) / std.num.max(p.frames, 1) * p.gap
+}
+
+/// Looks for the moment when everything is copied and checkpointed, and moves to slot 0 then. The writer's next
+/// commit can start the log over only if that happens before it begins, so this looks several times in the time of a commit.
+priv fn Follower.await_restart(mut f: Follower, a: Attached, pace: Pace) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let until = std.sys.Clock.now() + CLOSE_LOOK
+    let close = std.num.clamp(pace.gap / 8, 20_000, 1_000_000)
     while std.sys.Clock.now() < until {
         let .Some(x) = a.sample()? else { return f.lost("the index stopped being valid") }
         if x.salt1 != f.copied.salt1 || x.salt2 != f.copied.salt2 { return .Fine }
@@ -499,9 +514,8 @@ priv fn Follower.await_restart(mut f: Follower, a: Attached) -> Outcome needs { 
             let .Slot(slot) = f.hold else { return .Fine }
             f.enter_zero(a, slot)?
             if f.hold == Hold.Zero { return .Fine }
-        } else if x.attempted <= x.backfilled {
-            std.sys.Clock.sleep(std.time.Duration { ns: if x.frames < f.usual { 200_000 } else { 50_000 } })
         }
+        std.sys.Clock.sleep(std.time.Duration { ns: std.num.max(close, pace.until_full(x.frames, f.usual) / 2).to_i64() })
     }
     .Fine
 }
@@ -731,6 +745,8 @@ priv fn Follower.follow(mut f: Follower, a: Attached, o: Options, stop: std.sync
     let checked = f.written
     let warned = false
     let seen: u32 = f.copied.change
+    let seen_frames = f.copied.frame
+    let seen_at = f.written
     loop {
         // Read before the log, so that a change committed before the stop is seen.
         let last = o.once || stop.load(.Acquire)
@@ -760,16 +776,31 @@ priv fn Follower.follow(mut f: Follower, a: Attached, o: Options, stop: std.sync
         }
         // Once a log is long enough to be checkpointed, every commit checkpoints again until the log
         // starts over. Be there when the first checkpoint ends, as long as the writer is busy.
-        if x.backfilled > 0 && f.hold != Hold.Zero && x.backfilled < f.usual { f.usual = x.backfilled }
-        if f.hold != Hold.Zero && x.change != seen && x.frames * 4 >= f.usual * 3 {
-            if f.await_restart(a)? is .Lost { return true }
-            seen = x.change
-            if f.hold == Hold.Zero { pause(1) }
-            continue
+        if f.hold != Hold.Zero {
+            if x.attempted > 0 {
+                f.usual = std.num.min(f.usual, x.attempted)
+            } else if x.frames > f.usual + f.usual / 10 {
+                // This writer checkpoints longer logs than expected.
+                f.usual = x.frames + x.frames / 4
+            }
         }
-        // Each commit after a checkpoint pays for another one, so follow a busy log closely.
+        if f.hold != Hold.Zero && x.change != seen {
+            let commits = x.change.wrapping_sub(seen).to_u64()
+            let added = if x.frames > seen_frames { x.frames - seen_frames } else { x.frames }
+            let pace = Pace { gap: (now - seen_at) / commits, frames: added / commits }
+            if pace.until_full(x.frames, f.usual) < 6_000_000 {
+                if f.await_restart(a, pace)? is .Lost { return true }
+                seen = f.copied.change
+                seen_frames = f.copied.frame
+                seen_at = std.sys.Clock.now()
+                if f.hold == Hold.Zero { pause(1) }
+                continue
+            }
+        }
         // Leave slot 0 before a new log is long enough to be checkpointed.
         pause(if x.change == seen { 25 } else if f.hold == Hold.Zero { 1 } else { 5 })
         seen = x.change
+        seen_frames = x.frames
+        seen_at = now
     }
 }
