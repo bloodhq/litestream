@@ -1,6 +1,6 @@
 # Benchmarks
 
-`cpu-*.svg` and `memory-*.svg` compare Blitestream with Litestream. Both copy to a folder with their default settings.
+`comparison-*.svg` shows the time and peak memory of Blitestream and Litestream. Both copy to a folder with their default settings.
 
 | Test | What runs |
 |---|---|
@@ -17,7 +17,7 @@ The tools take turns in every round. `value` and `baseline_value` are medians, `
 The rows with `rate` are commits per second of the writing program, compared with no copier. They vary between rounds because other
 programs used the disk too.
 
-`python3 benchmarks/charts.py` draws the charts from `results.csv`. To measure again, build what the tests need (see the
+`python3 benchmarks/charts.py` draws the chart from `results.csv`. To measure again, build what the tests need (see the
 [README](../README.md#tests)), then:
 
 ```sh

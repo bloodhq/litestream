@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 528" width="760" height="528" role="img" aria-label="Time and peak memory of Blitestream and Litestream (shorter is better)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">
+<rect width="760" height="528" fill="#0d1117"/>
+<text x="12" y="24" font-size="15" font-weight="600" fill="#f0f6fc">Time and peak memory of Blitestream and Litestream (shorter is better)</text>
+<rect x="12" y="39" width="11" height="11" rx="2" fill="#00b894"/><text x="29" y="49" fill="#9198a1">Blitestream</text>
+<rect x="120" y="39" width="11" height="11" rx="2" fill="#6e7681"/><text x="137" y="49" fill="#9198a1">Litestream</text>
+<text x="12" y="86" font-size="14" font-weight="600" fill="#f0f6fc">Time taken</text>
+<path d="M12 98H748" stroke="#30363d"/>
+<text x="12" y="123.5" fill="#f0f6fc">First full copy</text>
+<path d="M230 106H295.7a3 3 0 0 1 3 3V115a3 3 0 0 1 -3 3H230Z" fill="#00b894"/><text x="306.7" y="116" font-size="12" fill="#9198a1">0.33 s</text>
+<path d="M230 120H677.0a3 3 0 0 1 3 3V129a3 3 0 0 1 -3 3H230Z" fill="#6e7681"/><text x="688.0" y="130" font-size="12" fill="#9198a1">2.15 s</text>
+<path d="M12 140H748" stroke="#30363d"/>
+<text x="12" y="165.5" fill="#f0f6fc">Restore</text>
+<path d="M230 148H295.9a3 3 0 0 1 3 3V157a3 3 0 0 1 -3 3H230Z" fill="#00b894"/><text x="306.9" y="158" font-size="12" fill="#9198a1">0.33 s</text>
+<path d="M230 162H566.2a3 3 0 0 1 3 3V171a3 3 0 0 1 -3 3H230Z" fill="#6e7681"/><text x="577.2" y="172" font-size="12" fill="#9198a1">1.62 s</text>
+<text x="12" y="214" font-size="14" font-weight="600" fill="#f0f6fc">Peak memory</text>
+<path d="M12 226H748" stroke="#30363d"/>
+<text x="12" y="251.5" fill="#f0f6fc">Idle database</text>
+<path d="M230 234H257.7a3 3 0 0 1 3 3V243a3 3 0 0 1 -3 3H230Z" fill="#00b894"/><text x="268.7" y="244" font-size="12" fill="#9198a1">3 MB</text>
+<path d="M230 248H632.0a3 3 0 0 1 3 3V257a3 3 0 0 1 -3 3H230Z" fill="#6e7681"/><text x="643.0" y="258" font-size="12" fill="#9198a1">45 MB</text>
+<path d="M12 268H748" stroke="#30363d"/>
+<text x="12" y="293.5" fill="#f0f6fc">Restore</text>
+<path d="M230 276H279.5a3 3 0 0 1 3 3V285a3 3 0 0 1 -3 3H230Z" fill="#00b894"/><text x="290.5" y="286" font-size="12" fill="#9198a1">6 MB</text>
+<path d="M230 290H677.0a3 3 0 0 1 3 3V299a3 3 0 0 1 -3 3H230Z" fill="#6e7681"/><text x="688.0" y="300" font-size="12" fill="#9198a1">50 MB</text>
+<path d="M12 310H748" stroke="#30363d"/>
+<text x="12" y="335.5" fill="#f0f6fc">bsqlite writer, 4 ms pause</text>
+<path d="M230 318H294.6a3 3 0 0 1 3 3V327a3 3 0 0 1 -3 3H230Z" fill="#00b894"/><text x="305.6" y="328" font-size="12" fill="#9198a1">8 MB</text>
+<path d="M230 332H641.2a3 3 0 0 1 3 3V341a3 3 0 0 1 -3 3H230Z" fill="#6e7681"/><text x="652.2" y="342" font-size="12" fill="#9198a1">46 MB</text>
+<path d="M12 352H748" stroke="#30363d"/>
+<text x="12" y="377.5" fill="#f0f6fc">C SQLite writer, 4 ms pause</text>
+<path d="M230 360H295.6a3 3 0 0 1 3 3V369a3 3 0 0 1 -3 3H230Z" fill="#00b894"/><text x="306.6" y="370" font-size="12" fill="#9198a1">8 MB</text>
+<path d="M230 374H638.7a3 3 0 0 1 3 3V383a3 3 0 0 1 -3 3H230Z" fill="#6e7681"/><text x="649.7" y="384" font-size="12" fill="#9198a1">46 MB</text>
+<path d="M12 394H748" stroke="#30363d"/>
+<text x="12" y="419.5" fill="#f0f6fc">First full copy</text>
+<path d="M230 402H300.9a3 3 0 0 1 3 3V411a3 3 0 0 1 -3 3H230Z" fill="#00b894"/><text x="311.9" y="412" font-size="12" fill="#9198a1">8 MB</text>
+<path d="M230 416H636.0a3 3 0 0 1 3 3V425a3 3 0 0 1 -3 3H230Z" fill="#6e7681"/><text x="647.0" y="426" font-size="12" fill="#9198a1">46 MB</text>
+<path d="M12 436H748" stroke="#30363d"/>
+<text x="12" y="461.5" fill="#f0f6fc">bsqlite writer, no pause</text>
+<path d="M230 444H337.8a3 3 0 0 1 3 3V453a3 3 0 0 1 -3 3H230Z" fill="#00b894"/><text x="348.8" y="454" font-size="12" fill="#9198a1">12 MB</text>
+<path d="M230 458H642.9a3 3 0 0 1 3 3V467a3 3 0 0 1 -3 3H230Z" fill="#6e7681"/><text x="653.9" y="468" font-size="12" fill="#9198a1">47 MB</text>
+<path d="M12 478H748" stroke="#30363d"/>
+<text x="12" y="503.5" fill="#f0f6fc">C SQLite writer, no pause</text>
+<path d="M230 486H348.9a3 3 0 0 1 3 3V495a3 3 0 0 1 -3 3H230Z" fill="#00b894"/><text x="359.9" y="496" font-size="12" fill="#9198a1">14 MB</text>
+<path d="M230 500H660.7a3 3 0 0 1 3 3V509a3 3 0 0 1 -3 3H230Z" fill="#6e7681"/><text x="671.7" y="510" font-size="12" fill="#9198a1">49 MB</text>
+</svg>

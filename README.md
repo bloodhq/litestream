@@ -162,21 +162,23 @@ program has them open, and says so while it waits.
 
 ## Speed and memory
 
-Compared with Litestream 0.5.21, Blitestream uses 0.12 to 0.72 times the CPU time when it copies or restores, and 1.8 times when the
-database is idle (0.09% of one core). Its peak memory is 0.08 to 0.28 times Litestream's: 3 to 14 MB. It restored a database of 215 MB in 0.33
-seconds, Litestream in 1.62. Measured with v0.2.1 on an Apple M1 Max on 2026-12-28, with copies in a folder.
+Blitestream v0.2.1 and Litestream 0.5.21 copied to a folder on an Apple M1 Max on 2026-12-28. The database for the full copy and the restore has 215 MB.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/cpu-dark.svg">
-  <img alt="CPU time of Blitestream compared with Litestream, from 0.12 times for a restore to 1.83 times for an idle database" src="benchmarks/cpu-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/comparison-dark.svg">
+  <img alt="Time and peak memory of both tools. Blitestream made the first full copy in 0.33 seconds and Litestream in 2.15. Blitestream restored it in 0.33 seconds and Litestream in 1.62. Blitestream used 3 to 14 MB of memory and Litestream 45 to 50 MB." src="benchmarks/comparison-light.svg">
 </picture>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/memory-dark.svg">
-  <img alt="Peak memory of Blitestream compared with Litestream, from 0.08 times for an idle database to 0.28 times for a C SQLite writer without pauses" src="benchmarks/memory-light.svg">
-</picture>
+| | Blitestream compared with Litestream |
+|---|---|
+| Time, first full copy | 6.7x faster |
+| Time, restore | 5x faster |
+| Memory, idle database | 13x less |
+| Memory, copying or restoring | 3.5x to 8.5x less |
+| CPU time, copying or restoring | 1.4x to 8.7x less |
+| CPU time, idle database | 1.8x more (0.09% of one core) |
 
-The table shows the speed of a writing program while each tool copies, compared with no copier. Single rounds varied, most of all for the
+The next table shows the speed of a writing program while each tool copies, compared with no copier. Single rounds varied, most of all for the
 writers that never pause.
 
 | Writing program | Blitestream | Litestream |
@@ -186,7 +188,7 @@ writers that never pause.
 | C SQLite, no pause | 1.13 | 2.00 |
 | C SQLite, 4 ms pause | 0.97 | 1.00 |
 
-[`benchmarks/`](benchmarks/README.md) has the measurements, the script that draws the charts, and how to run them again.
+[`benchmarks/`](benchmarks/README.md) has the measurements, the script that draws the chart, and how to run them again.
 
 ## Limits
 
