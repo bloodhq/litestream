@@ -1,7 +1,7 @@
 /// Copies a live SQLite database to a folder or an S3 bucket as it changes, and restores it to an earlier point.
 Package {
     name: "litestream"
-    version: "0.2.1"
+    version: "0.2.2"
     src: "."
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [

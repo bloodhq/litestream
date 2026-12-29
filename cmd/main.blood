@@ -1,7 +1,7 @@
 /// Copies the changes in a live SQLite database to a folder or an S3 bucket, and restores it to an earlier point.
 namespace blitestream
 
-priv const VERSION: str = "0.2.1"
+priv const VERSION: str = "0.2.2"
 
 /// Copy a live SQLite database to a folder or an S3 bucket as it changes, and restore it.
 @derive(cli.Command)
