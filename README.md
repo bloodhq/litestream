@@ -29,7 +29,7 @@ Then install it from the command line or by hand.
 ### Command line
 
 ```bash
-blood pkg add github:bloodhq/litestream@v0.2.0 --caps Clock,Fs,Net,Process,Random,Scheduler,Stdio
+blood pkg add github:bloodhq/litestream@v0.2.1 --caps Clock,Fs,Net,Process,Random,Scheduler,Stdio
 ```
 
 This adds the package to `package.blood` and records the exact commit in `package.lock`.
@@ -44,7 +44,7 @@ deps: [
         name: "litestream"
         source: .Git {
             url: "https://github.com/bloodhq/litestream.git"
-            tag: "v0.2.0"
+            tag: "v0.2.1"
         }
         caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     }
@@ -164,7 +164,7 @@ program has them open, and says so while it waits.
 
 Compared with Litestream 0.5.21, Blitestream uses 0.12 to 0.72 times the CPU time when it copies or restores, and 1.8 times when the
 database is idle (0.09% of one core). Its peak memory is 0.08 to 0.28 times Litestream's: 3 to 14 MB. It restored a database of 215 MB in 0.33
-seconds, Litestream in 1.62. Measured on an Apple M1 Max on 2026-12-28, with copies in a folder and the code after v0.2.0.
+seconds, Litestream in 1.62. Measured with v0.2.1 on an Apple M1 Max on 2026-12-28, with copies in a folder.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="benchmarks/cpu-dark.svg">
