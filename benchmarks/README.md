@@ -17,6 +17,10 @@ The tools take turns in every round. `value` and `baseline_value` are medians, `
 The rows with `rate` are commits per second of the writing program, compared with no copier. They vary between rounds because other
 programs used the disk too.
 
+`memory.csv` has the peak memory of v0.2.2, built with Plasma 0.0.26, and Litestream 0.5.21 as the work grows, measured on 2026-12-29 by `memory.py`.
+`footprint_mb` leaves out pages of files and `rss_mb` includes them. Blitestream's `rss_mb` is sometimes much higher because it maps a copy's files
+into memory while it merges them. The 3 GB database ran once and the transaction of 800 MB twice.
+
 `python3 benchmarks/charts.py` draws the chart from `results.csv`. To measure again, build what the tests need (see the
 [README](../README.md#tests)), then:
 

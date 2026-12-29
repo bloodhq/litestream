@@ -29,7 +29,7 @@ Then install it from the command line or by hand.
 ### Command line
 
 ```bash
-blood pkg add github:bloodhq/litestream@v0.2.1 --caps Clock,Fs,Net,Process,Random,Scheduler,Stdio
+blood pkg add github:bloodhq/litestream@v0.2.2 --caps Clock,Fs,Net,Process,Random,Scheduler,Stdio
 ```
 
 This adds the package to `package.blood` and records the exact commit in `package.lock`.
@@ -44,7 +44,7 @@ deps: [
         name: "litestream"
         source: .Git {
             url: "https://github.com/bloodhq/litestream.git"
-            tag: "v0.2.1"
+            tag: "v0.2.2"
         }
         caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     }
@@ -171,12 +171,26 @@ Blitestream v0.2.1 and Litestream 0.5.21 copied to a folder on an Apple M1 Max o
 
 | | Blitestream compared with Litestream |
 |---|---|
-| Time, first full copy | 6.7x faster |
+| Time, first full copy | 6.7x faster (3.8x to 12.8x in single rounds) |
 | Time, restore | 5x faster |
-| Memory, idle database | 13x less |
-| Memory, copying or restoring | 3.5x to 8.5x less |
 | CPU time, copying or restoring | 1.4x to 8.7x less |
 | CPU time, idle database | 1.8x more (0.09% of one core) |
+
+The transactions in the chart are small. This table shows peak memory as the work grows, measured with v0.2.2 on 2026-12-29. It leaves out
+parts of files that the system can drop from memory at any time, such as the program's own file. The chart includes them.
+
+| Peak memory | Blitestream | Litestream |
+|---|---|---|
+| Transaction of 1 MB | 5 MB | 21 MB |
+| Transaction of 50 MB | 13 MB | 24 MB |
+| Transaction of 200 MB | 15 MB | 28 MB |
+| Transaction of 800 MB | 39 MB | 40 MB |
+| First full copy, 200 MB database | 6 MB | 23 MB |
+| First full copy, 3 GB database | 52 MB | 46 MB |
+| Restore, 200 MB database | 3 MB | 30 MB |
+| Restore, 3 GB database | 3 MB | 64 MB |
+
+In v0.2.1 and earlier, a transaction needed about 2.3 times its size in memory: 1.8 GB for 800 MB.
 
 The next table shows the speed of a writing program while each tool copies, compared with no copier. Single rounds varied, most of all for the
 writers that never pause.
@@ -198,7 +212,8 @@ writers that never pause.
 ## Files
 
 Changes are in `ltx/0`, merged files in `ltx/1` to `ltx/3` and full copies in `ltx/9`; a bucket has `PATH/0000` to `PATH/0009`. The copier keeps its position in
-`.<database>-blitestream/` beside the database.
+`.<database>-blitestream/` beside the database. Changes past the first 4 MB that wait to be copied are in a file there too, so a large transaction
+needs free disk space of about its own size.
 
 | File | Contents |
 |---|---|
