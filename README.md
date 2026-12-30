@@ -179,17 +179,17 @@ where no size is given. The numbers are medians, with the range of single rounds
 | CPU time, copying or restoring | 1.2x to 7.9x less, depending on the test |
 | CPU time, idle database | 1.2x more (0.17% of one core) |
 
-The transactions in the chart are small. This table shows peak memory as the work grows, measured with v0.2.2 on 2026-12-29. It leaves out
+The transactions in the chart are small. This table shows peak memory as the work grows, measured with v0.2.2 on 2026-12-30. It leaves out
 parts of files that the system can drop from memory at any time, such as the program's own file. The chart includes them.
 
 | Peak memory | Blitestream | Litestream |
 |---|---|---|
 | Transaction of 1 MB | 5 MB | 21 MB |
-| Transaction of 50 MB | 13 MB | 24 MB |
-| Transaction of 200 MB | 15 MB | 28 MB |
-| Transaction of 800 MB | 39 MB | 40 MB |
-| First full copy, 200 MB database | 6 MB | 23 MB |
-| First full copy, 3 GB database | 52 MB | 46 MB |
+| Transaction of 50 MB | 12 MB | 23 MB |
+| Transaction of 200 MB | 14 MB | 27 MB |
+| Transaction of 800 MB | 31 MB | 40 MB |
+| First full copy, 200 MB database | 5 MB | 23 MB |
+| First full copy, 3 GB database | 52 MB | 47 MB |
 | Restore, 200 MB database | 3 MB | 30 MB |
 | Restore, 3 GB database | 3 MB | 64 MB |
 
@@ -252,7 +252,7 @@ python3 tests/consumer.py      # a separate project that uses the last commit
 python3 tests/measure.py       # delay, CPU, memory and cost to the writer
 ```
 
-The last run was on 2026-12-28 on a busy Mac with macOS 27.2.
+The last run was on 2026-12-30 on a busy Mac with macOS 27.2.
 
 ## License
 
