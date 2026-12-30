@@ -1,8 +1,6 @@
 /// Following a live database: which lock is held, what has been copied, and when to publish it.
 namespace litestream
 
-/// Publish early when this much changed page data is waiting.
-priv const MAX_WAITING: u64 = 67_108_864
 /// How long to look closely for a moment when the log can start over, in nanoseconds.
 priv const CLOSE_LOOK: u64 = 20_000_000
 
@@ -112,6 +110,10 @@ priv fn Follower.start_log(mut f: Follower, x: Index) {
 /// held afterwards either way; false means a full copy is needed. `started` says this is a new
 /// attachment.
 pub fn Follower.rejoin(mut f: Follower, a: Attached, started: bool) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
+    f.catch_up(a, started)? && f.publish_logged()?
+}
+
+priv fn Follower.catch_up(mut f: Follower, a: Attached, started: bool) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
     f.release(a)?
     let held = for _ in 0u64..5_000 {
         if share(a.shm, LOCK_READ)? { break true }
@@ -195,9 +197,8 @@ pub fn Follower.full_copy(mut f: Follower, a: Attached) -> bool needs { std.sys.
     let tmp = "$path.tmp"
     let fd = std.sys.Fs.open(tmp, .ReadWriteCreateTrunc)?
     defer std.sys.Fs.close_quiet(move fd)
-    let logged = std.mem.replace(mut f.changes, Changes.new("${f.state}/waiting"))
+    let logged = std.mem.replace(mut f.changes, Changes.new())
     let .Some(sum) = f.write_database(a, fd, h, logged, .None)? else { return false }
-    logged.clear()
     f.finish(fd, tmp, path, txid, sum, h.time_ms)?
     f.full_ms = h.time_ms
     f.full_txid = txid
@@ -212,7 +213,7 @@ priv fn Follower.write_database(mut f: Follower, a: Attached, fd: std.os.Fd, h: 
     let pages = h.commit
     let e = ltx.Encoder.new(h)
     let zero: Vec<u8> = Vec.filled(page_size, 0u8)
-    let newer = logged.reader()?
+    let newer = logged.reader("${f.db}-wal")?
     defer Reader.close(move newer)
     let batch = 1_048_576 / page_size
     let buf = std.bytes.Bytes.new()
@@ -225,7 +226,10 @@ priv fn Follower.write_database(mut f: Follower, a: Attached, fd: std.os.Fd, h: 
             let pgno = done + i + 1
             if pgno == ltx.lock_page(page_size) { continue }
             if logged.slots.lookup(pgno.to_u32()) is .Some(at) {
-                newer.load(logged, at, page_size)?
+                if !newer.load(logged, pgno.to_u32(), at, page_size)? {
+                    f.why = "the log changed during a full copy"
+                    return .None
+                }
                 e.page(fd, pgno, newer.page)?
             } else if (i + 1) * page_size <= buf.len() {
                 e.page(fd, pgno, buf.view_range(i * page_size, (i + 1) * page_size))?
@@ -236,8 +240,12 @@ priv fn Follower.write_database(mut f: Follower, a: Attached, fd: std.os.Fd, h: 
         done += n
         if along is .Some(o) {
             if !f.step_along(a)? { return .None }
-            f.publish_due(o)?
+            if !f.publish_due(o)? { return .None }
         }
+    }
+    if !newer.intact(logged)? {
+        f.why = "the log changed during a full copy"
+        return .None
     }
     .Some(e.finish(fd)?)
 }
@@ -302,12 +310,12 @@ priv fn Follower.remove_draft(f: Follower) needs { std.sys.Fs, std.sys.Clock, Lo
 }
 
 /// Moves to slot 0 whatever the state of the log, after copying what is in it.
-priv fn Follower.keep_zero(mut f: Follower, a: Attached) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn Follower.keep_zero(mut f: Follower, a: Attached) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
     let .Slot(slot) = f.hold else { return f.hold == Hold.Zero }
     if !share(a.shm, LOCK_READ)? { return false }
     // From here nothing more is checkpointed, so frames read now or written later cannot be overwritten.
     let still = match a.sample()? {
-        .Some(x) => x.salt1 == f.copied.salt1 && x.salt2 == f.copied.salt2 && f.read_to(x)?,
+        .Some(x) => x.salt1 == f.copied.salt1 && x.salt2 == f.copied.salt2 && f.read_to(x)? && f.publish_logged()?,
         .None => false,
     }
     if !still {
@@ -321,13 +329,12 @@ priv fn Follower.keep_zero(mut f: Follower, a: Attached) -> bool needs { std.sys
 
 priv fn Follower.copy_at_newest(mut f: Follower, a: Attached, o: Options) -> bool needs { std.sys.Fs, std.sys.Clock, Log } fails { std.sys.IoError, ltx.Failed } {
     if !f.step_along(a)? { return false }
-    f.publish_changes()?
+    if !f.publish_changes()? { return false }
     let p = f.copied
     let txid = f.newest
     let .Some(x) = a.sample()? else { return false }
     if x.salt1 != p.salt1 || x.salt2 != p.salt2 || x.backfilled > p.frame { return false }
-    let logged = Changes.new("${f.state}/logged")
-    defer logged.clear()
+    let logged = Changes.new()
     if p.frame > x.backfilled {
         let log = std.sys.Fs.open("${f.db}-wal", .Read)?
         defer std.sys.Fs.close_quiet(move log)
@@ -380,9 +387,15 @@ priv fn Follower.finish(mut f: Follower, fd: std.os.Fd, tmp: str, path: str, txi
     f.changes.clear()
 }
 
-/// Writes the waiting changes as the next transaction.
-pub fn Follower.publish_changes(mut f: Follower) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
-    if f.changes.slots.len() == 0 { return }
+/// Writes the waiting changes now if some of them are only in the log, before a lock that keeps it is given up. False when
+/// the log has changed and a full copy is needed.
+priv fn Follower.publish_logged(mut f: Follower) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
+    !f.changes.in_log || f.publish_changes()?
+}
+
+/// Writes the waiting changes as the next transaction. False when some were only in the log and it has changed.
+pub fn Follower.publish_changes(mut f: Follower) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
+    if f.changes.slots.len() == 0 { return true }
     let page_size = f.page_size
     let same_log = f.copied.salt1 == f.published.salt1 && f.copied.salt2 == f.published.salt2
     let first = if same_log { f.published.frame + 1 } else { 1 }
@@ -404,7 +417,7 @@ pub fn Follower.publish_changes(mut f: Follower) needs { std.sys.Fs, std.sys.Clo
     let zero: Vec<u8> = Vec.filled(page_size, 0u8)
     let grown = f.published.pages + 1
     let locked = ltx.lock_page(page_size)
-    let waiting = f.changes.reader()?
+    let waiting = f.changes.reader("${f.db}-wal")?
     defer Reader.close(move waiting)
     for p in f.changes.pages() {
         let pgno = p.to_u64()
@@ -416,22 +429,25 @@ pub fn Follower.publish_changes(mut f: Follower) needs { std.sys.Fs, std.sys.Clo
         if grown == pgno { grown += 1 }
         if pgno == locked { continue }
         let .Some(at) = f.changes.slots.lookup(p) else { continue }
-        waiting.load(f.changes, at, page_size)?
+        if !waiting.load(f.changes, p, at, page_size)? { return f.broken("the log changed before it was copied") }
         e.page(fd, pgno, waiting.page)?
     }
     while grown <= pages {
         if grown != locked { e.page(fd, grown, zero)? }
         grown += 1
     }
+    if !waiting.intact(f.changes)? { return f.broken("the log changed before it was copied") }
     let sum = e.finish(fd)?
     f.finish(fd, tmp, path, txid, sum, h.time_ms)?
+    true
 }
 
 /// Writes the waiting changes if the last file is old enough.
-priv fn Follower.publish_due(mut f: Follower, o: Options) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
-    if f.changes.slots.len() == 0 || std.sys.Clock.now() - f.written < o.interval_ms * 1_000_000 { return }
-    f.publish_changes()?
+priv fn Follower.publish_due(mut f: Follower, o: Options) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
+    if f.changes.slots.len() == 0 || std.sys.Clock.now() - f.written < o.interval_ms * 1_000_000 { return true }
+    let done = f.publish_changes()?
     f.written = std.sys.Clock.now()
+    done
 }
 
 /// Whether nothing has been committed or checkpointed past what is copied, so the log may start over.
@@ -447,8 +463,7 @@ pub fn Follower.step(mut f: Follower, a: Attached) -> Outcome needs { std.sys.Fs
         if f.hold != Hold.Zero { return f.lost("the log started over too early") }
         f.start_log(x)
     }
-    if !f.read_to(x)? { return .Lost }
-    if f.changes.len() >= MAX_WAITING { f.publish_changes()? }
+    if !f.read_to(x)? || !f.publish_logged()? { return .Lost }
     match f.hold {
         .Zero => {
             if x.frames > x.backfilled && !f.copying { f.leave_zero(a)? }
@@ -511,13 +526,13 @@ priv fn Pace.until_full(p: Pace, frames: u64, usual: u64) -> u64 {
 
 /// Looks for the moment when everything is copied and checkpointed, and moves to slot 0 then. The writer's next
 /// commit can start the log over only if that happens before it begins, so this looks several times in the time of a commit.
-priv fn Follower.await_restart(mut f: Follower, a: Attached, pace: Pace) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn Follower.await_restart(mut f: Follower, a: Attached, pace: Pace) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, ltx.Failed } {
     let until = std.sys.Clock.now() + CLOSE_LOOK
     let close = std.num.clamp(pace.gap / 8, 20_000, 1_000_000)
     while std.sys.Clock.now() < until {
         let .Some(x) = a.sample()? else { return f.lost("the index stopped being valid") }
         if x.salt1 != f.copied.salt1 || x.salt2 != f.copied.salt2 { return .Fine }
-        if !f.read_to(x)? { return .Lost }
+        if !f.read_to(x)? || !f.publish_logged()? { return .Lost }
         if f.settled(x) {
             let .Slot(slot) = f.hold else { return .Fine }
             f.enter_zero(a, slot)?
@@ -720,10 +735,8 @@ priv struct Begin {
 priv fn follow_into(db: str, begin: Begin, o: Options, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock, Log } fails { std.sys.IoError, ltx.Failed } {
     let state = state_folder(db)
     let (newest, saved) = load_position(state, begin.dir)?
-    // What a killed copier left.
-    for name in ["waiting", "logged"] { remove_file("$state/$name")? }
     let f = Follower {
-        db: db.clone(), dir: begin.dir.clone(), state, newest: std.num.max(newest, begin.taken), changes: Changes.new("$state/waiting"),
+        db: db.clone(), dir: begin.dir.clone(), state, newest: std.num.max(newest, begin.taken), changes: Changes.new(),
         copies: begin.copies.clone(), full_ms: begin.full_ms, full_txid: begin.full_txid,
     }
     if saved is .Some(p) && f.newest == p.txid { f.published = p }
@@ -764,11 +777,11 @@ priv fn Follower.follow(mut f: Follower, a: Attached, o: Options, stop: std.sync
         let .Some(x) = a.sample()? else { return true }
         let now = std.sys.Clock.now()
         if last {
-            f.publish_changes()?
+            if !f.publish_changes()? { return true }
             if o.once && f.copy_due(o) { let _ = f.copy_on_schedule(a, o)? }
             return false
         }
-        f.publish_due(o)?
+        if !f.publish_due(o)? { return true }
         if f.copy_due(o) {
             if f.copy_on_schedule(a, o)? is .Lost { return true }
             continue

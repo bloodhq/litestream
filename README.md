@@ -214,8 +214,7 @@ The next table shows the speed of a writing program while each tool copies, comp
 ## Files
 
 Changes are in `ltx/0`, merged files in `ltx/1` to `ltx/3` and full copies in `ltx/9`; a bucket has `PATH/0000` to `PATH/0009`. The copier keeps its position in
-`.<database>-blitestream/` beside the database. Changes past the first 4 MB that wait to be copied are in a file there too, so a large transaction
-needs free disk space of about its own size.
+`.<database>-blitestream/` beside the database.
 
 | File | Contents |
 |---|---|
@@ -243,6 +242,7 @@ python3 tests/check.py --merge # the same while files are merged and deleted
 python3 tests/history.py       # every kept moment restores, and the rest is deleted
 tests/edges.sh                 # restore choices and refusals
 tests/full_disk.sh             # no room for a second full copy; macOS only
+python3 tests/large.py         # large transactions, a full disk, VACUUM and several writers
 python3 tests/litestream.py    # each tool restores the other's copies
 python3 tests/s3.py check      # check.py with copies in a bucket
 python3 tests/s3.py history    # history.py with copies in a bucket
