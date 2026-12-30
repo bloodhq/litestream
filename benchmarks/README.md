@@ -1,6 +1,6 @@
 # Benchmarks
 
-`comparison-*.svg` shows the time and peak memory of Blitestream and Litestream. Both copy to a folder with their default settings.
+`speed-*.svg` and `memory-*.svg` compare Blitestream with Litestream. Both copy to a folder with their default settings.
 
 | Test | What runs |
 |---|---|
@@ -16,14 +16,14 @@ changed how transactions of more than 4 MB are read. Each test ran alone: 21 rou
 The tools take turns in every round. `value` and `baseline_value` are medians, `ratio` is the median of the ratios within the rounds, and
 `lowest` and `highest` are the smallest and largest of them. CPU time is user and system time.
 
-The rows with `rate` are commits per second of the writing program, compared with no copier. Those of writers without a
+The rows with `rate` are commits per second of the writing program, compared with Litestream and with no copier. Those of writers without a
 pause vary most between rounds.
 
 `memory.csv` has the peak memory of v0.2.2, built with Plasma 0.0.26, and Litestream 0.5.21 as the work grows, measured on 2026-12-30 by `memory.py`.
 `footprint_mb` leaves out pages of files and `rss_mb` includes them. Blitestream's `rss_mb` is sometimes much higher because it maps a copy's files
 into memory while it merges them. The 3 GB database ran once and the transaction of 800 MB twice.
 
-`python3 benchmarks/charts.py` draws the chart from `results.csv`. To measure again, build what the tests need (see the
+`python3 benchmarks/charts.py` draws the charts from `results.csv` and `memory.csv`. To measure again, build what the tests need (see the
 [README](../README.md#tests)), then:
 
 ```sh
@@ -31,5 +31,10 @@ rm -f out/bench.jsonl
 for test in "bsqlite, no pause" "bsqlite, 4 ms pause" "C SQLite, no pause" "C SQLite, 4 ms pause" idle big huge; do
   python3 benchmarks/run.py --alone --rounds 21 "$test"
 done
+for test in "transaction 1" "transaction 50" "transaction 200" "transaction 800" "database 200" "database 3000"; do
+  python3 benchmarks/memory.py $(echo $test) 3
+done
 python3 benchmarks/charts.py
 ```
+
+`run.py` writes `results.csv`. `memory.py` only adds its rounds to `out/memory.jsonl`; `memory.csv` has their medians and highest values.

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 360" width="760" height="360" role="img" aria-label="Peak memory: times less than Litestream (higher is better)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">
+<rect width="760" height="360" fill="#0d1117"/>
+<text x="12" y="26" font-size="15" font-weight="600" fill="#f0f6fc">Peak memory: times less than Litestream (higher is better)</text>
+<circle cx="18.0" cy="50" r="6" fill="#338ced"/>
+<text x="31" y="54.5" fill="#9198a1">Blitestream better</text>
+<path d="M168.0 43l7 7l-7 7l-7 -7Z" fill="#e76624"/>
+<text x="181" y="54.5" fill="#9198a1">Litestream better</text>
+<path d="M306 50h24" stroke="#9198a1" stroke-width="1.5" stroke-dasharray="6 4"/><text x="337" y="54.5" fill="#9198a1">Litestream (1x)</text>
+<path d="M250.0 80V328" stroke="#30363d"/>
+<text x="250.0" y="346" font-size="12" text-anchor="middle" fill="#9198a1">0.25x</text>
+<path d="M308.6 80V328" stroke="#30363d"/>
+<text x="308.6" y="346" font-size="12" text-anchor="middle" fill="#9198a1">0.5x</text>
+<path d="M367.1 80V328" stroke="#9198a1" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="367.1" y="346" font-size="12" text-anchor="middle" fill="#9198a1">1x</text>
+<path d="M425.7 80V328" stroke="#30363d"/>
+<text x="425.7" y="346" font-size="12" text-anchor="middle" fill="#9198a1">2x</text>
+<path d="M484.3 80V328" stroke="#30363d"/>
+<text x="484.3" y="346" font-size="12" text-anchor="middle" fill="#9198a1">4x</text>
+<path d="M542.9 80V328" stroke="#30363d"/>
+<text x="542.9" y="346" font-size="12" text-anchor="middle" fill="#9198a1">8x</text>
+<path d="M601.4 80V328" stroke="#30363d"/>
+<text x="601.4" y="346" font-size="12" text-anchor="middle" fill="#9198a1">16x</text>
+<path d="M660.0 80V328" stroke="#30363d"/>
+<text x="660.0" y="346" font-size="12" text-anchor="middle" fill="#9198a1">32x</text>
+<text x="12" y="103.5" fill="#f0f6fc">Transaction, 1 MB</text>
+<circle cx="491.9" cy="99" r="6" fill="#338ced"/>
+<text x="748" y="103.5" font-weight="600" text-anchor="end" fill="#f0f6fc">4.4x</text>
+<text x="12" y="133.5" fill="#f0f6fc">Transaction, 50 MB</text>
+<circle cx="423.9" cy="129" r="6" fill="#338ced"/>
+<text x="748" y="133.5" font-weight="600" text-anchor="end" fill="#f0f6fc">2.0x</text>
+<text x="12" y="163.5" fill="#f0f6fc">Transaction, 200 MB</text>
+<circle cx="424.5" cy="159" r="6" fill="#338ced"/>
+<text x="748" y="163.5" font-weight="600" text-anchor="end" fill="#f0f6fc">2.0x</text>
+<text x="12" y="193.5" fill="#f0f6fc">Transaction, 800 MB</text>
+<circle cx="388.4" cy="189" r="6" fill="#338ced"/>
+<text x="748" y="193.5" font-weight="600" text-anchor="end" fill="#f0f6fc">1.29x</text>
+<text x="12" y="223.5" fill="#f0f6fc">First full copy, 200 MB</text>
+<circle cx="491.7" cy="219" r="6" fill="#338ced"/>
+<text x="748" y="223.5" font-weight="600" text-anchor="end" fill="#f0f6fc">4.4x</text>
+<text x="12" y="253.5" fill="#f0f6fc">First full copy, 3 GB</text>
+<path d="M359.6 242l7 7l-7 7l-7 -7Z" fill="#e76624"/>
+<text x="748" y="253.5" font-weight="600" text-anchor="end" fill="#f0f6fc">0.92x</text>
+<text x="12" y="283.5" fill="#f0f6fc">Restore, 200 MB</text>
+<circle cx="551.1" cy="279" r="6" fill="#338ced"/>
+<text x="748" y="283.5" font-weight="600" text-anchor="end" fill="#f0f6fc">8.8x</text>
+<text x="12" y="313.5" fill="#f0f6fc">Restore, 3 GB</text>
+<circle cx="614.9" cy="309" r="6" fill="#338ced"/>
+<text x="748" y="313.5" font-weight="600" text-anchor="end" fill="#f0f6fc">18.8x</text>
+</svg>

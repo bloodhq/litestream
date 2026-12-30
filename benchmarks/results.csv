@@ -1,19 +1,23 @@
 test,measure,tool,value,baseline,baseline_value,rounds,ratio,lowest,highest
 "bsqlite, no pause",cpu_s,blitestream,0.07428,litestream,0.5797,21,0.127,0.0871,0.158
 "bsqlite, no pause",peak_mb,blitestream,11.98,litestream,48.42,21,0.248,0.24,0.274
+"bsqlite, no pause",rate,blitestream,717.4,litestream,113.6,21,6.23,3.89,8.41
 "bsqlite, no pause",rate,blitestream,717.4,no copier,943.4,21,0.782,0.472,1.12
 "bsqlite, no pause",rate,litestream,113.6,no copier,943.4,21,0.129,0.104,0.195
 "bsqlite, 4 ms pause",cpu_s,blitestream,0.181,litestream,0.2394,21,0.739,0.495,1.04
 "bsqlite, 4 ms pause",peak_mb,blitestream,7.328,litestream,46.73,21,0.157,0.129,0.17
 "bsqlite, 4 ms pause",delay_ms,blitestream,523.5,litestream,575.1,21,0.906,0.846,0.985
+"bsqlite, 4 ms pause",rate,blitestream,114.7,litestream,99.85,21,1.16,1.05,1.29
 "bsqlite, 4 ms pause",rate,blitestream,114.7,no copier,115.6,21,0.989,0.898,1.1
 "bsqlite, 4 ms pause",rate,litestream,99.85,no copier,115.6,21,0.858,0.726,0.939
 "C SQLite, no pause",cpu_s,blitestream,0.1443,litestream,0.5166,21,0.281,0.229,0.324
 "C SQLite, no pause",peak_mb,blitestream,13.27,litestream,48.23,21,0.275,0.246,0.292
+"C SQLite, no pause",rate,blitestream,6094,litestream,1.55e+04,21,0.397,0.279,0.444
 "C SQLite, no pause",rate,blitestream,6094,no copier,6455,21,0.948,0.68,0.988
 "C SQLite, no pause",rate,litestream,1.55e+04,no copier,6455,21,2.36,2.14,2.56
 "C SQLite, 4 ms pause",cpu_s,blitestream,0.1915,litestream,0.2426,21,0.805,0.326,1.06
 "C SQLite, 4 ms pause",peak_mb,blitestream,7.781,litestream,46.47,21,0.167,0.161,0.18
+"C SQLite, 4 ms pause",rate,blitestream,153.3,litestream,147.7,21,1.04,0.987,1.12
 "C SQLite, 4 ms pause",rate,blitestream,153.3,no copier,156.9,21,0.978,0.952,1.06
 "C SQLite, 4 ms pause",rate,litestream,147.7,no copier,156.9,21,0.94,0.919,0.982
 Idle database,cpu_s,blitestream,0.21,litestream,0.18,6,1.17,1.05,1.17

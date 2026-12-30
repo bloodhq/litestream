@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 360" width="760" height="360" role="img" aria-label="Speed compared with Litestream (higher is better)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">
+<rect width="760" height="360" fill="#ffffff"/>
+<text x="12" y="26" font-size="15" font-weight="600" fill="#1f2328">Speed compared with Litestream (higher is better)</text>
+<circle cx="18.0" cy="50" r="6" fill="#257de0"/>
+<text x="31" y="54.5" fill="#59636e">Blitestream better</text>
+<path d="M168.0 43l7 7l-7 7l-7 -7Z" fill="#d85a30"/>
+<text x="181" y="54.5" fill="#59636e">Litestream better</text>
+<path d="M306 50h24" stroke="#59636e" stroke-width="1.5" stroke-dasharray="6 4"/><text x="337" y="54.5" fill="#59636e">Litestream (1x)</text>
+<path d="M250.0 80V328" stroke="#d8dee4"/>
+<text x="250.0" y="346" font-size="12" text-anchor="middle" fill="#59636e">0.25x</text>
+<path d="M308.6 80V328" stroke="#d8dee4"/>
+<text x="308.6" y="346" font-size="12" text-anchor="middle" fill="#59636e">0.5x</text>
+<path d="M367.1 80V328" stroke="#59636e" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="367.1" y="346" font-size="12" text-anchor="middle" fill="#59636e">1x</text>
+<path d="M425.7 80V328" stroke="#d8dee4"/>
+<text x="425.7" y="346" font-size="12" text-anchor="middle" fill="#59636e">2x</text>
+<path d="M484.3 80V328" stroke="#d8dee4"/>
+<text x="484.3" y="346" font-size="12" text-anchor="middle" fill="#59636e">4x</text>
+<path d="M542.9 80V328" stroke="#d8dee4"/>
+<text x="542.9" y="346" font-size="12" text-anchor="middle" fill="#59636e">8x</text>
+<path d="M601.4 80V328" stroke="#d8dee4"/>
+<text x="601.4" y="346" font-size="12" text-anchor="middle" fill="#59636e">16x</text>
+<path d="M660.0 80V328" stroke="#d8dee4"/>
+<text x="660.0" y="346" font-size="12" text-anchor="middle" fill="#59636e">32x</text>
+<text x="12" y="103.5" fill="#1f2328">First full copy, 215 MB</text>
+<circle cx="478.4" cy="99" r="6" fill="#257de0"/>
+<text x="748" y="103.5" font-weight="600" text-anchor="end" fill="#1f2328">3.7x</text>
+<text x="12" y="133.5" fill="#1f2328">First full copy, 3 GB</text>
+<circle cx="481.3" cy="129" r="6" fill="#257de0"/>
+<text x="748" y="133.5" font-weight="600" text-anchor="end" fill="#1f2328">3.9x</text>
+<text x="12" y="163.5" fill="#1f2328">Restore, 215 MB</text>
+<circle cx="490.6" cy="159" r="6" fill="#257de0"/>
+<text x="748" y="163.5" font-weight="600" text-anchor="end" fill="#1f2328">4.3x</text>
+<text x="12" y="193.5" fill="#1f2328">Restore, 3 GB</text>
+<circle cx="515.9" cy="189" r="6" fill="#257de0"/>
+<text x="748" y="193.5" font-weight="600" text-anchor="end" fill="#1f2328">5.8x</text>
+<text x="12" y="223.5" fill="#1f2328">Writer: bsqlite, no pause</text>
+<circle cx="521.7" cy="219" r="6" fill="#257de0"/>
+<text x="748" y="223.5" font-weight="600" text-anchor="end" fill="#1f2328">6.2x</text>
+<text x="12" y="253.5" fill="#1f2328">Writer: bsqlite, 4 ms pause</text>
+<circle cx="379.7" cy="249" r="6" fill="#257de0"/>
+<text x="748" y="253.5" font-weight="600" text-anchor="end" fill="#1f2328">1.16x</text>
+<text x="12" y="283.5" fill="#1f2328">Writer: C SQLite, no pause</text>
+<path d="M289.1 272l7 7l-7 7l-7 -7Z" fill="#d85a30"/>
+<text x="748" y="283.5" font-weight="600" text-anchor="end" fill="#1f2328">0.40x</text>
+<text x="12" y="313.5" fill="#1f2328">Writer: C SQLite, 4 ms pause</text>
+<circle cx="370.5" cy="309" r="6" fill="#257de0"/>
+<text x="748" y="313.5" font-weight="600" text-anchor="end" fill="#1f2328">1.04x</text>
+</svg>

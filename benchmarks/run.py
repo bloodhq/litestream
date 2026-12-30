@@ -195,7 +195,7 @@ def write_results():
         rounds = [v for (t, _), v in by.items() if t == test]
         for measure in ("cpu_s", "peak_mb", "seconds", "disk_mb", "delay_ms", "rate"):
             if measure not in rounds[0]["blitestream"]: continue
-            pairs = [("blitestream", "no copier"), ("litestream", "no copier")] if measure == "rate" else [("blitestream", "litestream")]
+            pairs = [("blitestream", "litestream"), ("blitestream", "no copier"), ("litestream", "no copier")] if measure == "rate" else [("blitestream", "litestream")]
             for tool, base in pairs:
                 ratios = [r[tool][measure] / r[base][measure] for r in rounds if r[base][measure]]
                 if not ratios or min(ratios) == 0 or measure == "disk_mb": ratios = []

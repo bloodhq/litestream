@@ -162,49 +162,49 @@ program has them open, and says so while it waits.
 
 ## Speed and memory
 
-Blitestream v0.2.2 and Litestream 0.5.21 copied to a folder on an Apple M1 Max on 2026-12-30. The database for the full copy and the restore has 215 MB
-where no size is given. The numbers are medians, with the range of single rounds in parentheses.
+These charts compare Blitestream with Litestream 0.5.21. Both copied to a folder on an Apple M1 Max on 2026-12-30.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/comparison-dark.svg">
-  <img alt="Time and peak memory of both tools. Blitestream made the first full copy of 215 MB in 0.39 seconds and Litestream in 1.44. Blitestream restored it in 0.38 seconds and Litestream in 1.64. For 3 GB, the copy took 4.4 and 16.6 seconds and the restore 3.3 and 19.4. Blitestream used 3 to 55 MB of memory and Litestream 46 to 85 MB." src="benchmarks/comparison-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/speed-dark.svg">
+  <img alt="Speed of Blitestream compared with Litestream in eight tests. The best result is 6.2 times faster, for a bsqlite program that writes without a pause. The worst is 0.40 times as fast, for a C SQLite program that writes without a pause." src="benchmarks/speed-light.svg">
 </picture>
 
-| | Blitestream compared with Litestream |
-|---|---|
-| Time, first full copy | 3.7x faster (3.1x to 4.4x) |
-| Time, first full copy, 3 GB | 3.9x faster (3.6x to 3.9x) |
-| Time, restore | 4.3x faster (4.2x to 4.5x) |
-| Time, restore, 3 GB | 5.8x faster (4.7x to 6.5x) |
-| CPU time, copying or restoring | 1.2x to 7.9x less, depending on the test |
-| CPU time, idle database | 1.2x more (0.17% of one core) |
+"Writer" is the speed of a program that writes to the database while the tool copies it. The numbers are medians, with the range of single
+rounds in parentheses.
 
-The transactions in the chart are small. This table shows peak memory as the work grows, measured with v0.2.2 on 2026-12-30. It leaves out
-parts of files that the system can drop from memory at any time, such as the program's own file. The chart includes them.
+| Speed | Blitestream | Litestream | No copier | Compared with Litestream |
+|---|---|---|---|---|
+| First full copy, 215 MB | 0.39 s | 1.44 s | | 3.7x (3.1x to 4.4x) |
+| First full copy, 3 GB | 4.4 s | 16.6 s | | 3.9x (3.6x to 3.9x) |
+| Restore, 215 MB | 0.38 s | 1.64 s | | 4.3x (4.2x to 4.5x) |
+| Restore, 3 GB | 3.3 s | 19.4 s | | 5.8x (4.7x to 6.5x) |
+| Writer: `bsqlite`, no pause | 717 commits/s | 114 commits/s | 943 commits/s | 6.2x (3.9x to 8.4x) |
+| Writer: `bsqlite`, 4 ms pause | 115 commits/s | 100 commits/s | 116 commits/s | 1.16x (1.05x to 1.29x) |
+| Writer: C SQLite, no pause | 6,094 commits/s | 15,500 commits/s | 6,455 commits/s | 0.40x (0.28x to 0.44x) |
+| Writer: C SQLite, 4 ms pause | 153 commits/s | 148 commits/s | 157 commits/s | 1.04x (0.99x to 1.12x) |
+
+Blitestream used 1.2x to 7.9x less CPU time in these tests. With an idle database it used 1.2x more, 0.17% of one core.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/memory-dark.svg">
+  <img alt="Peak memory of Litestream divided by that of Blitestream in eight tests. The best result is 18.8 times less memory, for restoring a 3 GB database. The worst is 0.92, slightly more memory than Litestream, for the first full copy of a 3 GB database." src="benchmarks/memory-light.svg">
+</picture>
 
 | Peak memory | Blitestream | Litestream |
 |---|---|---|
-| Transaction of 1 MB | 5 MB | 21 MB |
-| Transaction of 50 MB | 12 MB | 23 MB |
-| Transaction of 200 MB | 14 MB | 27 MB |
-| Transaction of 800 MB | 31 MB | 40 MB |
-| First full copy, 200 MB database | 5 MB | 23 MB |
-| First full copy, 3 GB database | 52 MB | 47 MB |
-| Restore, 200 MB database | 3 MB | 30 MB |
-| Restore, 3 GB database | 3 MB | 64 MB |
+| Transaction, 1 MB | 5 MB | 21 MB |
+| Transaction, 50 MB | 12 MB | 23 MB |
+| Transaction, 200 MB | 14 MB | 27 MB |
+| Transaction, 800 MB | 31 MB | 40 MB |
+| First full copy, 200 MB | 5 MB | 23 MB |
+| First full copy, 3 GB | 52 MB | 47 MB |
+| Restore, 200 MB | 3 MB | 30 MB |
+| Restore, 3 GB | 3 MB | 64 MB |
 
-In v0.2.1 and earlier, a transaction needed about 2.3 times its size in memory: 1.8 GB for 800 MB.
+These numbers leave out parts of files that the system can drop from memory at any time. Blitestream maps files into memory while it merges
+them, so tools that count those parts can show much more: 199 MB for the transaction of 800 MB, and 64 MB for Litestream.
 
-The next table shows the speed of a writing program while each tool copies, compared with no copier.
-
-| Writing program | Blitestream | Litestream |
-|---|---|---|
-| `bsqlite`, no pause | 0.78 (0.47 to 1.12) | 0.13 (0.10 to 0.20) |
-| `bsqlite`, 4 ms pause | 0.99 (0.90 to 1.10) | 0.86 (0.73 to 0.94) |
-| C SQLite, no pause | 0.95 (0.68 to 0.99) | 2.36 (2.14 to 2.56) |
-| C SQLite, 4 ms pause | 0.98 (0.95 to 1.06) | 0.94 (0.92 to 0.98) |
-
-[`benchmarks/`](benchmarks/README.md) has the measurements, the script that draws the chart, and how to run them again.
+[`benchmarks/`](benchmarks/README.md) has the measurements, the script that draws the charts, and how to run them again.
 
 ## Limits
 
