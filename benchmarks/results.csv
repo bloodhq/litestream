@@ -1,27 +1,34 @@
 test,measure,tool,value,baseline,baseline_value,rounds,ratio,lowest,highest
-"bsqlite, no pause",cpu_s,blitestream,0.06274,litestream,0.2185,7,0.284,0.205,0.347
-"bsqlite, no pause",peak_mb,blitestream,12.39,litestream,46.53,7,0.265,0.242,0.282
-"bsqlite, no pause",rate,blitestream,1752,no copier,970.9,7,1.42,0.979,2.68
-"bsqlite, no pause",rate,litestream,274.4,no copier,970.9,7,0.267,0.165,0.373
-"bsqlite, 4 ms pause",cpu_s,blitestream,0.09738,litestream,0.1335,7,0.716,0.527,0.908
-"bsqlite, 4 ms pause",peak_mb,blitestream,7.562,litestream,46.34,7,0.162,0.157,0.165
-"bsqlite, 4 ms pause",delay_ms,blitestream,508,litestream,511.1,7,0.981,0.938,1.11
-"bsqlite, 4 ms pause",rate,blitestream,145.8,no copier,152.6,7,0.957,0.838,1.1
-"bsqlite, 4 ms pause",rate,litestream,129.3,no copier,152.6,7,0.85,0.75,1.04
-"C SQLite, no pause",cpu_s,blitestream,0.1858,litestream,0.5556,7,0.346,0.25,0.383
-"C SQLite, no pause",peak_mb,blitestream,13.64,litestream,48.52,7,0.285,0.255,0.291
-"C SQLite, no pause",rate,blitestream,7732,no copier,6757,7,1.13,0.644,1.57
-"C SQLite, no pause",rate,litestream,1.313e+04,no copier,6757,7,2,1.23,2.66
-"C SQLite, 4 ms pause",cpu_s,blitestream,0.06788,litestream,0.1195,7,0.568,0.451,1.09
-"C SQLite, 4 ms pause",peak_mb,blitestream,7.672,litestream,46.06,7,0.167,0.162,0.179
-"C SQLite, 4 ms pause",rate,blitestream,182.8,no copier,183.6,7,0.972,0.943,1.03
-"C SQLite, 4 ms pause",rate,litestream,187.4,no copier,183.6,7,1,0.924,1.09
-Idle database,cpu_s,blitestream,0.11,litestream,0.06,3,1.83,1.37,1.83
-Idle database,peak_mb,blitestream,3.438,litestream,45.31,3,0.0759,0.0756,0.0762
-First full copy,cpu_s,blitestream,0.2963,litestream,1.918,5,0.154,0.15,0.239
-First full copy,peak_mb,blitestream,8.266,litestream,45.75,5,0.18,0.179,0.204
-First full copy,seconds,blitestream,0.328,litestream,2.149,5,0.15,0.0781,0.265
-First full copy,disk_mb,blitestream,7.534e-05,litestream,181.3,5,,,
-Restore,cpu_s,blitestream,0.2582,litestream,2.207,5,0.115,0.103,0.125
-Restore,peak_mb,blitestream,5.875,litestream,50.34,5,0.117,0.102,0.123
-Restore,seconds,blitestream,0.3291,litestream,1.62,5,0.201,0.193,0.21
+"bsqlite, no pause",cpu_s,blitestream,0.07428,litestream,0.5797,21,0.127,0.0871,0.158
+"bsqlite, no pause",peak_mb,blitestream,11.98,litestream,48.42,21,0.248,0.24,0.274
+"bsqlite, no pause",rate,blitestream,717.4,no copier,943.4,21,0.782,0.472,1.12
+"bsqlite, no pause",rate,litestream,113.6,no copier,943.4,21,0.129,0.104,0.195
+"bsqlite, 4 ms pause",cpu_s,blitestream,0.181,litestream,0.2394,21,0.739,0.495,1.04
+"bsqlite, 4 ms pause",peak_mb,blitestream,7.328,litestream,46.73,21,0.157,0.129,0.17
+"bsqlite, 4 ms pause",delay_ms,blitestream,523.5,litestream,575.1,21,0.906,0.846,0.985
+"bsqlite, 4 ms pause",rate,blitestream,114.7,no copier,115.6,21,0.989,0.898,1.1
+"bsqlite, 4 ms pause",rate,litestream,99.85,no copier,115.6,21,0.858,0.726,0.939
+"C SQLite, no pause",cpu_s,blitestream,0.1443,litestream,0.5166,21,0.281,0.229,0.324
+"C SQLite, no pause",peak_mb,blitestream,13.27,litestream,48.23,21,0.275,0.246,0.292
+"C SQLite, no pause",rate,blitestream,6094,no copier,6455,21,0.948,0.68,0.988
+"C SQLite, no pause",rate,litestream,1.55e+04,no copier,6455,21,2.36,2.14,2.56
+"C SQLite, 4 ms pause",cpu_s,blitestream,0.1915,litestream,0.2426,21,0.805,0.326,1.06
+"C SQLite, 4 ms pause",peak_mb,blitestream,7.781,litestream,46.47,21,0.167,0.161,0.18
+"C SQLite, 4 ms pause",rate,blitestream,153.3,no copier,156.9,21,0.978,0.952,1.06
+"C SQLite, 4 ms pause",rate,litestream,147.7,no copier,156.9,21,0.94,0.919,0.982
+Idle database,cpu_s,blitestream,0.21,litestream,0.18,6,1.17,1.05,1.17
+Idle database,peak_mb,blitestream,3.484,litestream,46.03,6,0.0757,0.0751,0.0768
+First full copy,cpu_s,blitestream,0.3127,litestream,1.278,21,0.237,0.204,0.256
+First full copy,peak_mb,blitestream,8.203,litestream,45.73,21,0.179,0.178,0.203
+First full copy,seconds,blitestream,0.3907,litestream,1.439,21,0.268,0.226,0.32
+First full copy,disk_mb,blitestream,7.534e-05,litestream,181.3,21,,,
+Restore,cpu_s,blitestream,0.294,litestream,2.004,21,0.147,0.135,0.15
+Restore,peak_mb,blitestream,5.172,litestream,50.67,21,0.102,0.1,0.125
+Restore,seconds,blitestream,0.3796,litestream,1.639,21,0.232,0.22,0.24
+"First full copy, 3 GB",cpu_s,blitestream,4.047,litestream,15.23,5,0.265,0.25,0.27
+"First full copy, 3 GB",peak_mb,blitestream,54.7,litestream,68.72,5,0.796,0.788,0.802
+"First full copy, 3 GB",seconds,blitestream,4.411,litestream,16.61,5,0.259,0.254,0.281
+"First full copy, 3 GB",disk_mb,blitestream,7.629e-05,litestream,2557,5,,,
+"Restore, 3 GB",cpu_s,blitestream,3.016,litestream,23.51,5,0.129,0.128,0.135
+"Restore, 3 GB",peak_mb,blitestream,6.172,litestream,84.56,5,0.073,0.0727,0.0737
+"Restore, 3 GB",seconds,blitestream,3.306,litestream,19.38,5,0.172,0.155,0.213
